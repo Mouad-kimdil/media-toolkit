@@ -1,162 +1,154 @@
-# Video Downloader
+# Media & PDF Toolkit
 
-A simple Python script to download videos and audio from various platforms using yt-dlp.
+A single entry point to **watch movies/series**, **watch anime**, **download videos** (YouTube, etc.), and **work with PDFs** (extract text or convert to dark mode). No programming knowledge needed—run one script and follow the menu.
 
-## Features
+**Platforms:** macOS, Linux
 
-- Download videos in MP4 format with quality selection
-- Extract audio in MP3 format
-- Support for multiple video platforms (YouTube, Vimeo, and many others)
-- Interactive quality selection with file size information
-- **Playlist support with sequential ordering**
-- **Custom download location selection**
-- **Playlist limit control (download specific number of videos)**
-- **Graceful interruption handling (Ctrl+C preserves downloaded files)**
-- **Sequential file numbering for playlists (01 - Title.mp3, 02 - Title.mp3, etc.)**
+---
 
-## Requirements
+## Quick start
 
-- Python 3.6 or higher
-- FFmpeg (for audio conversion)
-
-## Installation
-
-### Option 1: Automated Setup (Recommended for macOS/Linux)
-
-Simply run the setup script:
 ```bash
 chmod +x run.sh
 ./run.sh
 ```
 
-The script will automatically:
-- Install FFmpeg for your operating system
-- Create and activate virtual environment
-- Install Python dependencies
-- Run the video downloader
+On first run, the script creates a virtual environment, installs dependencies, and checks for FFmpeg and a video player. Then you get the main menu:
 
-### Option 2: Manual Setup
+| # | Option | Description |
+|---|--------|-------------|
+| 1 | Watch movies / series | Search by name → stream or download (mov-cli) |
+| 2 | Watch anime | Search by name → pick episode → stream or download (ani-cli) |
+| 3 | Download videos | Paste URL → single or playlist → MP4/MP3 (yt-dlp) |
+| 4 | Convert PDF to text | Extract all text to a `.txt` file |
+| 5 | Convert PDF to dark | Create a dark-mode version of a PDF |
+| q | Quit | Exit |
 
-#### 1. Create Virtual Environment
+After any tool finishes, you’re asked **“Do something else? (y/n)”** so you can run another without restarting.
 
+---
+
+## What you need
+
+| Requirement | Used for | How to get it |
+|-------------|----------|----------------|
+| **Python 3.8+** | Everything | Pre-installed on most systems; script shows install hints if missing |
+| **FFmpeg** | Video downloads, MP3, some streaming | Script can install it; or `brew install ffmpeg` / `sudo apt install ffmpeg` |
+| **Video player** (VLC, IINA, or mpv) | Watch movies, Watch anime | Script can install VLC or mpv; or install manually (see below) |
+| **mov-cli** | Watch movies / series | Installed automatically by `run.sh` when possible |
+| **ani-cli** | Watch anime | You install once (see [Installing ani-cli](#installing-ani-cli)) |
+
+You do **not** need to use `pip` or know Python; `./run.sh` handles the environment.
+
+---
+
+## Installing ani-cli (for Watch anime)
+
+ani-cli is a separate program. Install it once so option **2) Watch anime** works.
+
+**macOS (Homebrew):**
 ```bash
-# Create virtual environment
-python -m venv venv
-
-# Activate virtual environment
-# On macOS/Linux:
-source venv/bin/activate
-# On Windows:
-venv\Scripts\activate
+git clone "https://github.com/pystardust/ani-cli.git" && cd ani-cli
+cp ./ani-cli "$(brew --prefix)/bin"
+cd .. && rm -rf ani-cli
 ```
 
-#### 2. Install Python Dependencies
+**Linux:** Use your package manager if available (`sudo apt install ani-cli`, `yay -S ani-cli`, etc.), or use the same copy-to-PATH method as above.
 
+**Optional:** You can instead place ani-cli inside this repo so the toolkit finds it without a system install:
 ```bash
-pip install yt-dlp
+git clone "https://github.com/pystardust/ani-cli.git" tools/ani-cli
 ```
+See `tools/README.md` for details.
 
-#### 3. Install FFmpeg
+---
 
-**macOS (using Homebrew):**
-```bash
-brew install ffmpeg
-```
+## Video player (for movies & anime)
 
-**Ubuntu/Debian:**
-```bash
-sudo apt update
-sudo apt install ffmpeg
-```
+The toolkit prefers **VLC**, then **IINA**, then **mpv** (same order on macOS and Linux). Install at least one:
 
-**Windows:**
-- Download FFmpeg from [https://ffmpeg.org/download.html](https://ffmpeg.org/download.html)
-- Extract and add to your system PATH
+- **macOS:** `brew install --cask vlc` or `brew install --cask iina` or `brew install mpv`
+- **Ubuntu/Debian:** `sudo apt install vlc` or `sudo apt install mpv`
+- **Fedora:** `sudo dnf install vlc` or `sudo dnf install mpv`
+
+If none is found, the script will offer to install VLC or mpv for you.
+
+---
 
 ## Usage
 
-### Quick Start (with automated script)
-```bash
-./run.sh
-```
+### 1) Watch movies / series
 
-### Manual Usage
+1. Choose **1) Watch movies / series**.
+2. Enter a **movie or series name**.
+3. Optionally **open in browser** for Arabic subtitles or more sources (opens a Google search; then you return to the main menu).
+4. Otherwise choose **Watch now** (stream) or **Download**.
+5. If downloading, choose a folder. mov-cli opens—follow its prompts to pick and play or download.
 
-1. Activate the virtual environment (if using manual setup):
-```bash
-# On macOS/Linux:
-source venv/bin/activate
-# On Windows:
-venv\Scripts\activate
-```
+### 2) Watch anime
 
-2. Run the script:
-```bash
-python download.py
-```
+1. Choose **2) Watch anime**.
+2. Have **ani-cli** and a **video player** installed (see above).
+3. Choose stream or download, then enter an **anime name**.
+4. Optionally **open in browser** for Arabic subtitles or more episodes (Google search; then back to main menu).
+5. Pick **quality** and **subtitle preference** (Arabic/English when the stream offers multiple tracks).
+6. Choose **episode** (list is shown). ani-cli then runs—pick source if prompted.
 
-3. Enter the video URL when prompted
+**Tip:** If you see only a few episodes for a title, run `ani-cli -U` (or `sudo ani-cli -U` on Linux) to update.
 
-4. Choose format:
-   - `mp4` for video download
-   - `mp3` for audio-only download
+### 3) Download videos
 
-5. For video downloads, select your preferred quality from the available options
+1. Choose **3) Download videos**.
+2. Choose **single video** or **playlist** (with optional limit).
+3. Paste the **URL** (YouTube, Vimeo, etc.).
+4. Choose **MP4** or **MP3** and the **save folder**.
+5. For a single video, pick quality; then the download runs.
 
-## Example
+### 4) Convert PDF to text
 
-### Single Video Download
-```
-Enter the video URL: https://www.youtube.com/watch?v=example
-Choose format (mp4 for video, mp3 for audio): mp4
-Enter download path (or press Enter for current directory): ~/Downloads
-📁 Videos will be saved to: /Users/username/Downloads
+1. Choose **4) Convert PDF to text**.
+2. Enter the **PDF path** and where to save the `.txt` file (or press Enter to use the same folder as the PDF).
 
-Available qualities:
-1: format_id=137 - ext=mp4 - 1080p - 45.2 MB
-2: format_id=136 - ext=mp4 - 720p - 28.1 MB
-3: format_id=135 - ext=mp4 - 480p - 15.3 MB
+### 5) Convert PDF to dark mode
 
-Select quality (number): 1
-✅ Download complete!
-```
+1. Choose **5) Convert PDF to dark**.
+2. Enter the **PDF path** and the **output path** (or Enter for default `*_dark.pdf` next to the original).
+3. Optionally set **brightness** and **contrast**, then run the conversion.
 
-### Playlist Download
-```
-Enter the video URL: https://www.youtube.com/playlist?list=example
-Choose format (mp4 for video, mp3 for audio): mp3
-Enter number of videos to download (or press Enter for all): 23
-Enter download path (or press Enter for current directory): ~/Music
-📁 Videos will be saved to: /Users/username/Music
-🔍 Getting playlist information...
-📋 Found 23 videos to download
+---
 
-🎵 [1/23] Downloading: Song Title 1
-✅ Downloaded: Song Title 1
+## Project structure
 
-🎵 [2/23] Downloading: Song Title 2
-✅ Downloaded: Song Title 2
-...
-🎉 Download complete! 23 videos saved.
-```
+| Item | Purpose |
+|------|---------|
+| **run.sh** | Single entry: sets up venv, deps, FFmpeg check; runs the toolkit. |
+| **main.py** | Main menu and “Do something else?” loop. |
+| **movies.py** | Movies & series (mov-cli). |
+| **anime.py** | Anime (ani-cli + AniList search). |
+| **video_download.py** | Video/playlist download (yt-dlp). |
+| **pdf_to_text.py** | PDF → text. |
+| **pdf_dark_mode.py** | PDF → dark mode. |
+| **ui.py** | Shared CLI helpers (prompts, sections). |
+| **tools/** | Optional: put ani-cli here (see `tools/README.md`). |
 
-## Supported Platforms
+---
 
-This script supports hundreds of video platforms including:
-- YouTube
-- Vimeo
-- Dailymotion
-- Facebook
-- Instagram
-- TikTok
-- And many more
+## Troubleshooting
 
-## Notes
+| Issue | What to do |
+|-------|------------|
+| **“Python 3 is required”** | Install Python 3.8+ (`brew install python3` or your distro’s package). |
+| **“mov-cli is not installed”** | Run `./run.sh` again (it tries to install mov-cli), or `pip install mov-cli` inside the project’s venv. |
+| **“ani-cli is not installed”** | Install ani-cli (see [Installing ani-cli](#installing-ani-cli)). |
+| **“No video player found”** | Install VLC, IINA, or mpv (see [Video player](#video-player-for-movies--anime)). |
+| **“FFmpeg not found”** | Say yes when the script offers to install it, or install manually. |
+| **Permission denied on run.sh** | Run `chmod +x run.sh`, then `./run.sh`. |
+| **Unsupported URL / download fails** | Check the link in a browser; the site may not be supported or may be region-locked. |
+| **PDF conversion error** | Ensure the path is correct and the file is a valid PDF. |
+| **Blue screen when playing (mpv)** | The toolkit prefers VLC/IINA when available. Install VLC or IINA and run again. |
 
-- **Custom Download Location**: Choose where to save your files
-- **Playlist Ordering**: Downloads maintain the exact playlist order
-- **Sequential Numbering**: Playlist files are numbered (01 - Title.mp3, 02 - Title.mp3, etc.)
-- **Interruption Safe**: Press Ctrl+C to stop - already downloaded files are preserved
-- **Audio Quality**: MP3 downloads are extracted at 192 kbps quality
-- **Video Quality**: High-quality video downloads may require merging separate video and audio streams
-- **Directory Creation**: Script can create download directories if they don't exist
+---
+
+## License and disclaimer
+
+This project is for personal use. Respect the terms of service and copyright of the sites and content you access. The developers are not responsible for how you use this toolkit.
