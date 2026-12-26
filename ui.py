@@ -1,6 +1,7 @@
 """Shared UI helpers for all tools. Works on macOS and Linux terminals."""
 
-import sys
+import os
+import re
 
 
 def section(title: str) -> None:
@@ -11,6 +12,13 @@ def section(title: str) -> None:
     print(line)
     print(f"  {title}")
     print(line)
+
+
+def box(lines: tuple[str, ...], width: int = 0) -> str:
+    """A frame around centred lines, at least `width` wide."""
+    width = max(width, *(len(line) + 4 for line in lines))
+    rows = ["╭" + "─" * width + "╮", *(f"│{line:^{width}}│" for line in lines), "╰" + "─" * width + "╯"]
+    return "\n".join(f"  {row}" for row in rows)
 
 
 def prompt(text: str, default: str = "") -> str:
@@ -26,6 +34,12 @@ def prompt(text: str, default: str = "") -> str:
     return raw if raw else default
 
 
+def typed_path(answer: str) -> str:
+    """A path as typed, pasted in quotes, or dragged into the terminal (My\\ Book.pdf)."""
+    path = os.path.expanduser(answer.strip().strip("'\""))
+    return path if os.path.exists(path) else re.sub(r"\\(.)", r"\1", path)
+
+
 def prompt_choice(text: str, choices: list[str], default: str = "") -> str:
     """Prompt until user enters one of the choices (or default). Case-insensitive."""
     choices_lower = [c.lower() for c in choices]
@@ -37,3 +51,23 @@ def prompt_choice(text: str, choices: list[str], default: str = "") -> str:
         if raw in choices_lower:
             return raw
         print(f"  Please enter one of: {', '.join(choices)}")
+
+
+def ask_yes_no(text: str, default: str = "n") -> bool:
+    """Ask a yes/no question."""
+    return prompt_choice(f"{text} (y/n)", ["y", "n", "yes", "no"], default) in ("y", "yes")
+
+
+def ask_folder(text: str, default: str = "~/Downloads") -> str | None:
+    """
+    Ask for a folder, creating it if needed. Returns None if it can't be created.
+    A name like "Movies" means the one in the home folder, not in this project.
+    """
+    answer = os.path.expanduser(prompt(text, os.path.expanduser(default)).strip("'\""))
+    path = os.path.normpath(os.path.join(os.path.expanduser("~"), answer))
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError as e:
+        print(f"  Can't use that folder: {e}")
+        return None
+    return path
