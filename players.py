@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import time
 
+import position
 from ui import ask_yes_no
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -95,7 +97,7 @@ def new_session() -> str:
 
 
 def player_env(session: str, player: tuple[str, str] | None, chosen_id: str = "",
-               by_episode: dict[str, str] | None = None) -> dict[str, str]:
+               by_episode: dict[str, str] | None = None, chosen_key: str = "", start: float = 0) -> dict[str, str]:
     """
     Environment that makes ani-cli / mov-cli start `player` through player_shim.py.
 
@@ -103,6 +105,7 @@ def player_env(session: str, player: tuple[str, str] | None, chosen_id: str = ""
     that name goes first on PATH. It adds the subtitles, then becomes the real player.
     `chosen_id` is the subtitle id to load; `by_episode` maps "5" (ani-cli) or "1:5"
     (mov-cli, season:episode) to ids so that next/previous load the right file.
+    `start` is where the chosen episode continues, in seconds.
     """
     env = os.environ.copy()
     # Also expose tools installed in our venv, such as yt-dlp.
@@ -111,8 +114,8 @@ def player_env(session: str, player: tuple[str, str] | None, chosen_id: str = ""
         name, real_path = player
         config = os.path.join(session, "player.json")
         with open(config, "w", encoding="utf-8") as f:
-            json.dump({"player": name, "path": real_path, "chosen": chosen_id,
-                       "by_episode": by_episode or {}}, f)
+            json.dump({"player": name, "path": real_path, "chosen": chosen_id, "chosen_key": chosen_key,
+                       "by_episode": by_episode or {}, "start": start, "session": session}, f)
         bin_dir = os.path.join(session, "bin")
         os.makedirs(bin_dir, exist_ok=True)
         shim = os.path.join(bin_dir, name)
@@ -123,6 +126,16 @@ def player_env(session: str, player: tuple[str, str] | None, chosen_id: str = ""
         path.insert(0, bin_dir)
     env["PATH"] = os.pathsep.join(p for p in path if p)
     return env
+
+
+def position_file(session: str, key: str) -> str:
+    return os.path.join(session, f"position-{key.replace(':', '.')}.txt")
+
+
+def played(session: str) -> list[tuple[str, float, float]]:
+    """(episode key, seconds, duration) of everything played in this session, oldest first."""
+    files = [os.path.join(session, f) for f in os.listdir(session) if re.match(r"position-.*\.txt$", f)]
+    return [(os.path.basename(f)[9:-4].replace(".", ":"), *position.read(f)) for f in sorted(files, key=os.path.getmtime)]
 
 
 # ─── Downloads ───────────────────────────────────────────────────────────────

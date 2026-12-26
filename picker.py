@@ -63,14 +63,18 @@ def parse_episodes(raw: str, episodes: list[Episode]) -> list[Episode]:
     return [e for e in episodes if low <= e.number <= high]
 
 
-def pick_episodes(episodes: list[Episode], allow_range: bool) -> list[Episode]:
-    """Let the user pick from all the episodes. Empty list = go back."""
+def pick_episodes(episodes: list[Episode], allow_range: bool, watched: set[str] = frozenset()) -> list[Episode]:
+    """Let the user pick from all the episodes. Empty list = go back. `watched` ones get a mark."""
     section("Choose episode")
     if len(episodes) <= LIST_LIMIT:
         for e in episodes:
-            print(f"  {e.number}) {e.name}" if e.name else f"  {e.number})")
+            mark = "✓ watched" if f"{e.season}:{e.number}" in watched else ""
+            print(f"  {e.number}) {e.name}  {mark}".rstrip())
     else:
         print(f"  Episodes {episodes[0].number}–{episodes[-1].number}")
+        seen = [e.number for e in episodes if f"{e.season}:{e.number}" in watched]
+        if seen:
+            print(f"  Last watched: {seen[-1]}")
     print()
     example = "e.g. 5 or 1-3" if allow_range else "e.g. 5"
     while True:

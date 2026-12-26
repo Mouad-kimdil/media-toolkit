@@ -21,6 +21,7 @@ import anime
 import arabic_subs
 import check_setup
 import downloads
+import history
 import main
 import numpy as np
 import pdf_dark_mode
@@ -36,6 +37,7 @@ import sources
 import translate
 import ui
 import video_download
+import watch
 from arabic_subs import Episode, Title
 
 ARABIC_SRT = "1\n00:00:01,000 --> 00:00:02,000\nمرحبا\n"
@@ -533,6 +535,7 @@ class Setup(Quiet):
 
 class Menu(Quiet):
     def test_everything_is_lined_up(self):
+        self.patch(history, "FILE", os.path.join(self.dir, "none.json"))
         lines = main.menu_text().split("\n")
         self.assertEqual({len(line) for line in lines[:4]}, {len(lines[0])})
         options = [line for line in lines if line[3:4].isdigit()]
@@ -546,11 +549,85 @@ class Menu(Quiet):
         self.assertIn("Cancelled", self.out.getvalue())
 
     def test_choices(self):
+        self.patch(history, "FILE", os.path.join(self.dir, "none.json"))
         self.patch(main, "run_python_script", mock.Mock())
         self.patch(builtins, "input", mock.Mock(side_effect=["9", "4", "q"]))
         self.assertFalse(main.main_menu())
         main.run_python_script.assert_called_once_with("pdf_to_text.py")
         self.assertTrue(main.main_menu())
+
+
+class History(Quiet):
+    def setUp(self):
+        super().setUp()
+        self.patch(history, "FILE", os.path.join(self.dir, "history.json"))
+        self.show = Title("Frieren", "series", year="2023", anilist={"id": 7}, episodes=[Episode(1), Episode(2), Episode(3)])
+        self.source = sources.Source("YouTube — Frieren 1", "play", "https://example.com/1")
+
+    def record(self, number, position, duration=1400.0):
+        episode = self.show.episodes[number - 1]
+        return history.record(self.show, episode, f"Frieren - Episode {number}", self.source, position, duration)
+
+    def test_stopped_in_the_middle(self):
+        self.assertFalse(self.record(1, 760))
+        self.assertEqual(history.describe(history.latest()), "Frieren - Episode 1, at 12:40")
+        self.assertIn("c) Continue", main.menu_text())
+        self.assertIn("at 12:40", main.menu_text())
+        self.show.name = "A very long name of a show that never ends"
+        self.record(1, 760)
+        self.assertIn("at 12:40", main.menu_text())
+        self.assertEqual(len({len(line) for line in main.menu_text().split("\n")[:4]}), 1)
+
+    def test_finished_goes_to_the_next_episode(self):
+        self.assertTrue(self.record(1, 1390))
+        self.assertEqual(history.describe(history.latest()), "Frieren, next: episode 2")
+        self.record(2, 100)
+        self.assertEqual(len(history.entries()), 1)
+        self.assertEqual(history.watched(self.show), {"1:1"})
+        self.record(3, 1400)
+        self.assertIsNone(history.latest())  # the last one, so there is nothing to continue
+        self.assertEqual(history.watched(self.show), {"1:1", "1:3"})
+
+    def test_a_short_look_changes_nothing(self):
+        self.record(1, 760)
+        self.record(2, 5)
+        self.assertEqual(history.latest()["episode"]["number"], 1)
+
+    def test_damaged_file(self):
+        with open(history.FILE, "w") as f:
+            f.write("{not json")
+        self.assertEqual(history.entries(), [])
+        self.assertNotIn("Continue", main.menu_text())
+
+    def resume(self, *stops):
+        """Continue the latest entry. Returns what was played, as (episode, source, start)."""
+        seen, stops = [], iter(stops)
+        def play(source, subtitle_id, start):
+            seen.append((source.url, start))
+            return next(stops)
+        self.patch(watch, "play", play)
+        self.patch(watch, "refresh_anime", lambda title: None)
+        self.patch(watch, "pick_source", lambda title, episode, tools, download: sources.Source("new", "play", f"new{episode.number}"))
+        self.patch(watch, "load_anime_details", lambda title: title.episodes.extend(self.show.episodes) or True)
+        self.patch(watch, "ask_yes_no", lambda text, default: True)
+        watch.resume(history.latest(), lambda title: [])
+        return seen
+
+    def test_resume_same_source_then_next_episode(self):
+        self.record(1, 760)
+        self.assertEqual(self.resume((1395, 1400), (500, 1400)), [("https://example.com/1", 755), ("new2", 0)])
+        self.assertEqual(history.describe(history.latest()), "Frieren - Episode 2, at 8:20")
+
+    def test_resume_with_a_dead_link_keeps_the_moment(self):
+        self.record(1, 760)
+        self.assertEqual(self.resume(None, (0, 0), (900, 1400)),
+                         [("https://example.com/1", 755), ("new1", 755), ("new1", 755)])
+
+    def test_episodes_played_in_ani_cli(self):
+        tool = sources.Source("ani-cli", "tool")
+        watch.remember_played(self.show, tool, [("1", 1390, 1400), ("2", 300, 1400), ("9", 5, 0)])
+        self.assertEqual(history.describe(history.latest()), "Frieren - Episode 2, at 5:00")
+        self.assertEqual(history.watched(self.show), {"1:1"})
 
 
 class Settings(Quiet):

@@ -11,7 +11,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
 import watch
 from arabic_subs import Episode, Title, describe, get_arabic, load_details, search_movies_and_series
-from players import ensure_player, new_session, player_env
+from players import ensure_player, new_session, played, player_env
 from sources import Source
 from ui import ask_yes_no
 
@@ -98,11 +98,13 @@ def mov_cli_has_source() -> bool:
     return any(importlib.util.find_spec(p.replace("-", "_")) for p in Config().plugins.values())
 
 
-def run_mov_cli(title: Title, picked: list[Episode], folder: str | None) -> None:
+def run_mov_cli(title: Title, picked: list[Episode], folder: str | None, start: float = 0) -> list[tuple]:
+    """Returns what was played, see players.played."""
     mov_cmd = ensure_mov_cli()
     player = ensure_player(PLAYERS) if mov_cmd and not folder else None
     if not mov_cmd or not (folder or player):
-        return
+        return []
+    session = new_session()
     by_episode = {f"{e.season}:{e.number}": e.subtitle_id for e in title.episodes}
     print("  Starting mov-cli. Pick the matching result from its list.")
     try:
@@ -114,15 +116,17 @@ def run_mov_cli(title: Title, picked: list[Episode], folder: str | None) -> None
             if player:
                 print(f"  {describe(get_arabic(subtitle_id))}")
             subprocess.run([*cmd, title.name], cwd=folder or SCRIPT_DIR,
-                           env=player_env(new_session(), player, subtitle_id, by_episode))
+                           env=player_env(session, player, subtitle_id, by_episode,
+                                          f"{episode.season}:{episode.number}" if episode else "", start))
     except KeyboardInterrupt:
         print("\n  Stopped.")
+    return played(session)
 
 
 def tools(title: Title) -> list[Source]:
     if not mov_cli_has_source():
         return []
-    return [Source("mov-cli (your own plugins)", "tool", run=lambda picked, folder: run_mov_cli(title, picked, folder))]
+    return [Source("mov-cli (your own plugins)", "tool", run=lambda *args: run_mov_cli(title, *args))]
 
 
 if __name__ == "__main__":

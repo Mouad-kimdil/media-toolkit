@@ -12,6 +12,8 @@ import subprocess
 import sys
 
 from arabic_subs import Captions, get_arabic
+from players import position_file
+from position import tracking
 
 PREPARE = "--prepare"
 
@@ -55,7 +57,8 @@ def main() -> None:
     with open(sys.argv[1], encoding="utf-8") as f:
         config = json.load(f)
     args = sys.argv[2:]
-    files = []
+    files, extra = [], []
+    key = None
     try:
         by_episode = config["by_episode"]
         key = current_episode(by_episode, args)
@@ -67,9 +70,17 @@ def main() -> None:
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception as e:  # never let a subtitle problem stop playback
         print(f"Arabic subtitles skipped: {e}", file=sys.stderr)
+    try:
+        playing = config["chosen_key"] if key is None else key
+        start, config["start"] = config["start"] if playing == config["chosen_key"] else 0, 0
+        with open(sys.argv[1], "w", encoding="utf-8") as f:
+            json.dump(config, f)  # only the first time continues in the middle
+        extra = tracking(config["player"], position_file(config["session"], playing), start)
+    except OSError as e:
+        print(f"The position won't be remembered: {e}", file=sys.stderr)
     # exec, so that whoever started us controls the real player process.
     # Ours go first: mpv shows the first subtitle file, and ani-cli may add an English one.
-    os.execv(config["path"], [config["path"], *subtitle_args(config["player"], files), *args])
+    os.execv(config["path"], [config["path"], *subtitle_args(config["player"], files), *extra, *args])
 
 
 if __name__ == "__main__":

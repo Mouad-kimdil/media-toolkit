@@ -22,6 +22,8 @@ On first run, the script creates a virtual environment, installs dependencies, a
 | 3 | Download videos | Paste URL → single or playlist → MP4/MP3 (yt-dlp) |
 | 4 | Convert PDF to text | Extract all text to a `.txt` file |
 | 5 | Convert PDF to dark | Create a dark-mode version of a PDF |
+| c | Continue | Go on with the last movie or episode, where you stopped it (shown once you have watched something) |
+| h | Watched | Everything you watched, to go on with any of it |
 | q | Quit | Exit |
 
 After any tool finishes, you’re asked **“Do something else? (y/n)”** so you can run another without restarting.
@@ -140,6 +142,8 @@ Text stays sharp and searchable, photos keep their colours, and scanned pages lo
 | **check_setup.py** | Tells `run.sh` which packages are missing. |
 | **main.py** | Main menu and “Do something else?” loop. |
 | **movies.py**, **anime.py** | Movies & series (with mov-cli), anime (with ani-cli). |
+| **continue_watching.py**, **history.py** | Continue where you stopped, and the list of what you watched (kept only on this computer). |
+| **position.py**, **position.lua** | Ask the player where it was stopped. |
 | **watch.py**, **picker.py** | The steps and menus both share. |
 | **sources.py** | Finds where a title can be watched. |
 | **arabic_subs.py** | Title and episode lists, Arabic subtitles. |

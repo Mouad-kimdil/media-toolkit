@@ -5,12 +5,15 @@ import re
 import subprocess
 import webbrowser
 
+import history
+import position
 import video_download
-from arabic_subs import Captions, Episode, Title, describe, get_arabic
+from arabic_subs import (Captions, Episode, Title, describe, get_arabic, load_anime_details, load_details,
+                         refresh_anime)
 from picker import open_search, pick_action, pick_episodes, pick_season, pick_title
 from player_shim import subtitle_args
 from players import (copy_subtitle, ensure_command, ensure_player, list_videos, new_session, new_videos,
-                     player_env, safe_filename)
+                     player_env, position_file, safe_filename)
 from sources import Source, archive_file, captions_of, file_name, find_sources, get_country
 from ui import ask_folder, ask_yes_no, prompt, prompt_choice, section
 
@@ -50,51 +53,114 @@ def resolve(source: Source) -> tuple[str, dict]:
     return (url, info) if info else ("", {})
 
 
-def play(source: Source, subtitle_id: str) -> bool:
-    """Play in our own player with Arabic subtitles. False = nothing was played."""
+def play(source: Source, subtitle_id: str, start: float = 0) -> tuple[float, float] | None:
+    """
+    Play in our own player with Arabic subtitles, from `start` seconds.
+    Returns (stopped at, duration), or None if nothing was played.
+    """
     target, info = resolve(source)
     if not target:
-        return False
+        return None
+    if source.kind == "link":
+        source.kind, source.url, source.label = "play", target, "your link"
     player = ensure_player(("mpv", "vlc") if source.kind == "file" else ("mpv",))
     if not player:
-        return False
+        return None
     files = get_arabic(subtitle_id, captions_of(info) if info else Captions())
     print(f"  {describe(files)}")
     name, path = player
-    cmd = [path, *subtitle_args(name, files), target]
+    session = new_session()
+    stopped = position_file(session, "")
+    cmd = [path, *subtitle_args(name, files), *position.tracking(name, stopped, start), target]
     if name == "mpv":
         # YouTube needs a JavaScript runtime to offer every quality
         cmd += [f"--ytdl-raw-options-append=js-runtimes={r}" for r in list(video_download.js_runtimes())[:1]]
         print("  Keys: j = next subtitle, z / Shift+z = shift its timing, f = full screen, q = quit.", flush=True)
     else:
         cmd.append("--play-and-exit")
-    subprocess.run(cmd, env=player_env(new_session(), None))
-    return True
+    subprocess.run(cmd, env=player_env(session, None))
+    return position.read(stopped)
 
 
-def watch(title: Title, episode: Episode | None, tools: list[Source]) -> None:
+def remember_played(title: Title, source: Source, played: list[tuple]) -> None:
+    """Write down what was watched in ani-cli or mov-cli."""
+    for key, seconds, duration in played:
+        *season, number = key.split(":")
+        episode = next((e for e in title.episodes if str(e.number) == number and season in ([], [str(e.season)])), None)
+        if duration and (episode or title.kind == "movie"):
+            history.record(title, episode, file_name(title, episode), source, seconds, duration)
+
+
+def watch(title: Title, episode: Episode | None, tools: list[Source], source: Source | None = None,
+          start: float = 0) -> None:
+    """Watch, and offer the next episode at the end. `source` and `start` continue something."""
     while True:
-        source = pick_source(title, episode, tools, download=False)
+        source = source or pick_source(title, episode, tools, download=False)
         if not source:
             return
+        name = file_name(title, episode)
         if source.kind == "tool":  # ani-cli and mov-cli have their own next / previous menu
-            source.run([episode] if episode else [], None)
+            remember_played(title, source, source.run([episode] if episode else [], None, start))
             return
         if source.kind == "browser":
             webbrowser.open(source.url)
             print("  Opened in your browser. Choose Arabic in the service's own subtitle menu if it has it.")
-        elif not play(source, episode.subtitle_id if episode else title.movie_subtitle_id):
-            continue  # let the user pick another source
+            history.record(title, episode, name, source)
+        else:
+            stopped = play(source, episode.subtitle_id if episode else title.movie_subtitle_id, start)
+            if stopped == (0, 0):
+                print("  The video didn't start. Try another source, or q to go back.")
+            if not stopped or stopped == (0, 0):
+                source = None
+                continue
+            finished = history.record(title, episode, name, source, *stopped)
+            if stopped[1] and not finished:
+                if stopped[0] >= history.TOO_SHORT:
+                    print(f"  Stopped at {history.clock(stopped[0])}. To go on later, choose c in the main menu.")
+                return
         if not episode:
             return
-        position = title.episodes.index(episode) + 1
-        if position == len(title.episodes):
+        index = title.episodes.index(episode) + 1
+        if index == len(title.episodes):
             print("  That was the last episode.")
             return
-        following = title.episodes[position]
+        following = title.episodes[index]
         if not ask_yes_no(f"Continue with {file_name(title, following)}?", "y"):
             return
-        episode = following
+        if source.kind == "browser":
+            history.record(title, episode, name, source, finished=True)
+        episode, source, start = following, None, 0
+
+
+def resume(entry: dict, make_tools) -> None:
+    """Continue something from the history, with the next episode if the last one was finished."""
+    title = Title(**entry["title"])
+    print(f"  {history.describe(entry)}")
+    picked = entry["next"] if entry["finished"] else entry["episode"]
+    episode = Episode(**picked) if picked else None
+    if entry["finished"] and not episode:
+        print("  You watched this to the end. Playing it again.")
+        episode = Episode(**entry["episode"]) if entry["episode"] else None
+    if episode:
+        if title.anilist:
+            refresh_anime(title)  # new episodes may have aired
+        loaded = load_anime_details(title) if title.anilist else load_details(title)
+        same = [e for e in title.episodes if (e.season, e.number) == (episode.season, episode.number)]
+        if loaded and same:
+            episode = same[0]
+        else:  # no connection: a file on this computer can still be played
+            title.episodes = [episode]
+    tools = make_tools(title)
+    if entry["finished"]:
+        watch(title, episode, tools)
+        return
+    source = Source(**entry["source"])
+    if source.kind == "tool":
+        source = next((t for t in tools if t.label == source.label), None)
+    elif source.kind == "file" and not os.path.isfile(source.url):
+        print(f"  {source.url} is no longer there.")
+        source = None
+    watch(title, episode, tools, source, max(0, entry["position"] - 5))
 
 
 def download(title: Title, picked: list[Episode | None], tools: list[Source], folder: str) -> None:
@@ -152,7 +218,7 @@ def run(what: str, search, load, make_tools) -> None:
         return
     picked: list[Episode | None] = [None]
     if title.kind == "series":
-        picked = pick_episodes(pick_season(title), allow_range=action != "watch")
+        picked = pick_episodes(pick_season(title), allow_range=action != "watch", watched=history.watched(title))
         if not picked:
             return
     tools = make_tools(title)

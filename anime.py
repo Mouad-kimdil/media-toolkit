@@ -10,7 +10,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
 import watch
 from arabic_subs import Episode, Title, describe, get_arabic, load_anime_details, search_anime
-from players import ensure_command, ensure_player, new_session, player_env
+from players import ensure_command, ensure_player, new_session, played, player_env
 from sources import Source
 from ui import ask_yes_no, prompt_choice, section
 
@@ -64,23 +64,25 @@ def episode_args(picked: list[Episode]) -> list[str]:
     return [str(g[0]) if len(g) == 1 else f"{g[0]}-{g[-1]}" for g in groups]
 
 
-def run_ani_cli(title: Title, picked: list[Episode], folder: str | None) -> None:
+def run_ani_cli(title: Title, picked: list[Episode], folder: str | None, start: float = 0) -> list[tuple]:
+    """Returns what was played, see players.played."""
     # ani-cli lists a movie as a show with a single episode
     movie = [Episode(number=1, subtitle_id=title.movie_subtitle_id)]
     picked, episodes = picked or movie, title.episodes or movie
     ani_cli = ensure_ani_cli()
     if not ani_cli or not ensure_command("fzf", "fzf", "ani-cli needs it for its menus."):
-        return
+        return []
     if folder and not ensure_command("aria2c", "aria2", "ani-cli needs it for downloads."):
-        return
+        return []
     player = None
     if not folder:
         player = ensure_player(PLAYERS)
         if not player:
-            return
+            return []
     cmd = ["bash", ani_cli, "-q", pick_quality(), *(["-d"] if folder else [])]
     first = picked[0].subtitle_id
-    env = player_env(new_session(), player, first, {str(e.number): e.subtitle_id for e in episodes})
+    session = new_session()
+    env = player_env(session, player, first, {str(e.number): e.subtitle_id for e in episodes}, str(picked[0].number), start)
     if player:
         env["ANI_CLI_PLAYER"] = player[0]
         print(f"  {describe(get_arabic(first))}")
@@ -92,10 +94,11 @@ def run_ani_cli(title: Title, picked: list[Episode], folder: str | None) -> None
             subprocess.run([*cmd, "-e", numbers, title.name], cwd=folder or SCRIPT_DIR, env=env)
     except KeyboardInterrupt:
         print("\n  Stopped.")
+    return played(session)
 
 
 def tools(title: Title) -> list[Source]:
-    return [Source("ani-cli", "tool", run=lambda picked, folder: run_ani_cli(title, picked, folder))]
+    return [Source("ani-cli", "tool", run=lambda *args: run_ani_cli(title, *args))]
 
 
 if __name__ == "__main__":

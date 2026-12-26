@@ -347,16 +347,15 @@ def load_details(title: Title) -> bool:
 
 # ─── Anime ───────────────────────────────────────────────────────────────────
 
+ANIME_FIELDS = "id format episodes duration seasonYear nextAiringEpisode { episode } title { romaji english }"
 ANIME_QUERY = """
 query($search: String!) {
   Page(page: 1, perPage: 15) {
-    media(search: $search, type: ANIME, format_not_in: [MUSIC], isAdult: false) {
-      id format episodes duration seasonYear nextAiringEpisode { episode }
-      title { romaji english }
-    }
+    media(search: $search, type: ANIME, format_not_in: [MUSIC], isAdult: false) { %s }
   }
 }
-"""
+""" % ANIME_FIELDS
+ANIME_BY_ID = "query($id: Int!) { Media(id: $id) { %s } }" % ANIME_FIELDS
 
 
 def _imdb_id_by_name(kind: str, names: list[str]) -> str:
@@ -380,6 +379,12 @@ def _anime_title(media: dict) -> Title | None:
         label=label if label in ("TV", "OVA", "ONA") else label.replace("_", " ").capitalize(),
         runtime=media.get("duration") or 0, anilist=media,
     )
+
+
+def refresh_anime(title: Title) -> None:
+    """Ask AniList again how many episodes have aired."""
+    data = fetch_json(ANILIST, {"query": ANIME_BY_ID, "variables": {"id": title.anilist["id"]}}) or {}
+    title.anilist = (data.get("data") or {}).get("Media") or title.anilist
 
 
 def load_anime_details(title: Title) -> bool:
