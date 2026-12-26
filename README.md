@@ -27,6 +27,26 @@ On first run, the script creates a virtual environment, installs dependencies, a
 | h | Watched | Everything you watched, to go on with any of it |
 | q | Quit | Exit |
 
+### Start it from anywhere
+
+Run this once:
+
+```bash
+./run.sh --install
+```
+
+Now `toolkit` works in any terminal, and it can go straight to something:
+
+| Command | What it does |
+|---------|--------------|
+| `toolkit` | The menu |
+| `toolkit book.pdf` | Choose what to do with that PDF |
+| `toolkit ~/Books` | The same for a whole folder of PDFs |
+| `toolkit "https://…"` | Download that video (keep the quotes; several links work too) |
+| `toolkit c` or `toolkit 2` | Go straight to an option of the menu |
+
+`toolkit --uninstall` removes the command again.
+
 After any tool finishes, you’re asked **“Do something else? (y/n)”** so you can run another without restarting.
 
 ---
@@ -150,7 +170,7 @@ The new `*_searchable.pdf` looks exactly like the original, with invisible text 
 
 | Item | Purpose |
 |------|---------|
-| **run.sh** | Single entry: sets up venv, deps, FFmpeg check; runs the toolkit. |
+| **run.sh** | Single entry: sets up venv, deps, FFmpeg check; runs the toolkit. `--install` adds the command `toolkit`. |
 | **check_setup.py** | Tells `run.sh` which packages are missing. |
 | **main.py** | Main menu and “Do something else?” loop. |
 | **movies.py**, **anime.py** | Movies & series (with mov-cli), anime (with ani-cli). |

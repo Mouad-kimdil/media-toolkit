@@ -80,7 +80,8 @@ def choose_output(input_path: str, ending: str) -> str:
     while os.path.exists(default):
         default, number = os.path.join(folder, f"{name}{mark} ({number}){extension}"), number + 1
     while True:
-        out = typed_path(prompt("Save to (Enter = same folder)", default))
+        answer = prompt("Save to (Enter = same folder)", default)
+        out = typed_path(answer if os.sep in answer else os.path.join(folder, answer))  # just a new name
         if os.path.isdir(out):
             out = os.path.join(out, name + ending)
         elif not out.lower().endswith(extension):

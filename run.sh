@@ -3,20 +3,91 @@
 # Media & PDF Toolkit — One script to set up and run the toolkit.
 # No Python or programming knowledge required. Works on macOS and Linux.
 #
-# Usage: ./run.sh            start the toolkit (installs only what is missing)
-#        ./run.sh --update   also get the newest yt-dlp and mov-cli, if downloads stop working
+# Usage: ./run.sh              start the toolkit (installs only what is missing)
+#        ./run.sh book.pdf     go straight to a file, a folder or a link
+#        ./run.sh --update     also get the newest yt-dlp and mov-cli, if downloads stop working
+#        ./run.sh --install    add the command "toolkit", which does all this from any folder
+#        ./run.sh --uninstall  remove that command
 #
 
 set -e
 
+export TOOLKIT_FROM="$PWD"  # file names in the arguments start from here
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
+# ─── The command "toolkit" ──────────────────────────────────────────────────
+MARK="# Starts the Media & PDF Toolkit"
+COMMAND_FOLDERS=(/usr/local/bin /opt/homebrew/bin "$HOME/.local/bin")
+
+installed_command() {  # the path of our command, if it exists
+    local folder
+    for folder in "${COMMAND_FOLDERS[@]}"; do
+        if grep -qs "^$MARK" "$folder/toolkit"; then
+            echo "$folder/toolkit"
+            return
+        fi
+    done
+}
+
+install_command() {
+    local target other folder
+    target="$(installed_command)"
+    other="$(command -v toolkit || true)"
+    if [ -n "$other" ] && [ "$other" != "$target" ]; then
+        echo "  Another program called toolkit already exists: $other"
+        echo "  Nothing was changed."
+        return 1
+    fi
+    if [ -z "$target" ]; then
+        for folder in "${COMMAND_FOLDERS[@]}"; do
+            [ "$folder" = "$HOME/.local/bin" ] && mkdir -p "$folder"
+            if [ -w "$folder" ] && [ ! -e "$folder/toolkit" ]; then
+                target="$folder/toolkit"
+                break
+            fi
+        done
+    fi
+    if [ -z "$target" ]; then
+        echo "  No folder for the command could be written to."
+        return 1
+    fi
+    {
+        echo '#!/bin/sh'
+        echo "$MARK"
+        printf 'script=%q\n' "$SCRIPT_DIR/run.sh"
+        echo '[ -f "$script" ] || { echo "  The toolkit was moved. Run ./run.sh --install in its new folder."; exit 1; }'
+        echo 'exec bash "$script" "$@"'
+    } > "$target"
+    chmod +x "$target"
+    echo "  Done. Type toolkit in any terminal, or for example: toolkit book.pdf"
+    echo "  (The command is $target. To remove it: toolkit --uninstall)"
+    case ":$PATH:" in
+        *":$(dirname "$target"):"*) ;;
+        *) echo "  First add this line to ~/.zshrc or ~/.bashrc and open a new terminal:"
+           echo "    export PATH=\"$(dirname "$target"):\$PATH\"" ;;
+    esac
+}
+
+uninstall_command() {
+    local target
+    target="$(installed_command)"
+    if [ -z "$target" ]; then
+        echo "  The command toolkit is not installed."
+        return
+    fi
+    rm "$target"
+    echo "  Removed $target. The toolkit itself is still in $SCRIPT_DIR."
+}
+
 UPDATE=""
 case "${1:-}" in
-    "") ;;
-    --update) UPDATE="yes" ;;
-    *) echo "  Usage: ./run.sh [--update]"; exit 1 ;;
+    --update) UPDATE="yes"; shift ;;
+    --install) install_command; exit ;;
+    --uninstall) uninstall_command; exit ;;
+    -*) echo "  Usage: ./run.sh [file, folder or link]"
+        echo "         ./run.sh --update | --install | --uninstall"
+        exit 1 ;;
 esac
 
 # ─── 1. Python (only looked for when the environment has to be created) ─────
@@ -159,6 +230,6 @@ fi
 # ─── 7. Run the toolkit ─────────────────────────────────────────────────────
 # Use the venv interpreter explicitly so the toolkit always runs with its
 # installed dependencies, regardless of which python created the venv.
-"$VENV_PYTHON" "$SCRIPT_DIR/main.py"
+"$VENV_PYTHON" "$SCRIPT_DIR/main.py" "$@"
 
 deactivate 2>/dev/null || true

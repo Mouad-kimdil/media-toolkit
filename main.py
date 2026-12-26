@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """
 Media & PDF Toolkit — Main entry.
-Choose what you want to do: watch movies, watch anime, download videos,
-convert PDF to text, or convert PDF to dark mode.
+Shows the menu, or goes straight to a file, folder or link given after the command.
 """
 
 import os
@@ -15,7 +14,7 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 import history
-from ui import box, prompt
+from ui import box, prompt, prompt_choice, typed_path
 
 TITLE = ("Media & PDF Toolkit", "Movies • Anime • Downloads • PDF tools")
 TOOLS = {
@@ -26,6 +25,7 @@ TOOLS = {
     "5": ("Convert PDF to dark", "Click the look you want", "pdf_dark_mode.py"),
     "6": ("Make scans searchable", "Search and copy text in scanned PDFs", "searchable_pdf.py"),
 }
+PDF_TOOLS = ("4", "5", "6")
 
 
 def run_python_script(script_name: str, *args: str) -> None:
@@ -52,6 +52,17 @@ def menu_text() -> str:
     return "\n".join([box(TITLE, width), "", *(f"   {o}".rstrip() for o in lines)])
 
 
+def run_choice(choice: str) -> bool:
+    """Run what belongs to a key of the menu. False = there is nothing for it."""
+    if choice == "c" and history.latest() or choice == "h" and history.entries():
+        run_python_script("continue_watching.py", *(["list"] if choice == "h" else []))
+    elif choice in TOOLS:
+        run_python_script(TOOLS[choice][2])
+    else:
+        return False
+    return True
+
+
 def main_menu() -> bool:
     """Show the menu and run the chosen tool. Returns True if the user quit."""
     while True:
@@ -60,20 +71,46 @@ def main_menu() -> bool:
         if choice == "q":
             print("  Bye.")
             return True
-        if choice == "c" and history.latest() or choice == "h" and history.entries():
-            run_python_script("continue_watching.py", *(["list"] if choice == "h" else []))
-            return False
-        if choice in TOOLS:
-            run_python_script(TOOLS[choice][2])
+        if run_choice(choice):
             return False
         print("  That's not one of the options.")
 
 
-if __name__ == "__main__":
-    while True:
-        if main_menu():
-            break
-        again = prompt("Do something else? (y/n)", "n").strip().lower()
-        if again not in ("y", "yes"):
+def is_link(text: str) -> bool:
+    return "://" in text or text.lower().startswith("www.")
+
+
+def open_directly(given: list[str]) -> None:
+    """What was typed after the command: links, a PDF, a folder of PDFs, or a key of the menu."""
+    if all(map(is_link, given)):
+        run_python_script("video_download.py", *given)
+        return
+    path = typed_path(given[0])
+    if len(given) > 1:
+        print("  Please give one file or folder (or several links) at a time.")
+    elif not os.path.exists(path):
+        if not run_choice(given[0].lower()):
+            print(f"  File not found: {path}")
+    elif os.path.isdir(path) or path.lower().endswith(".pdf"):
+        print(f"\n  {os.path.basename(path)}\n")
+        for i, key in enumerate(PDF_TOOLS, 1):
+            print(f"  {i}) {TOOLS[key][0]}")
+        choice = prompt_choice("What do you want to do? (q = quit)", [*map(str, range(1, len(PDF_TOOLS) + 1)), "q"], "q")
+        if choice != "q":
+            run_python_script(TOOLS[PDF_TOOLS[int(choice) - 1]][2], path)
+    else:
+        print("  The toolkit can open PDFs, folders of PDFs and links to videos.")
+
+
+def main() -> None:
+    if sys.argv[1:]:
+        open_directly(sys.argv[1:])
+        return
+    while not main_menu():
+        if prompt("Do something else? (y/n)", "n").lower() not in ("y", "yes"):
             print("  Bye.")
             break
+
+
+if __name__ == "__main__":
+    main()

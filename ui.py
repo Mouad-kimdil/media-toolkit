@@ -35,9 +35,16 @@ def prompt(text: str, default: str = "") -> str:
 
 
 def typed_path(answer: str) -> str:
-    """A path as typed, pasted in quotes, or dragged into the terminal (My\\ Book.pdf)."""
+    """
+    A path as typed, pasted in quotes, or dragged into the terminal (My\\ Book.pdf).
+    Relative ones start from the folder the toolkit was started in.
+    """
     path = os.path.expanduser(answer.strip().strip("'\""))
-    return path if os.path.exists(path) else re.sub(r"\\(.)", r"\1", path)
+    if not path:
+        return ""
+    start = os.environ.get("TOOLKIT_FROM", "")
+    full = os.path.join(start, path)
+    return os.path.normpath(full if os.path.exists(full) else os.path.join(start, re.sub(r"\\(.)", r"\1", path)))
 
 
 def prompt_choice(text: str, choices: list[str], default: str = "") -> str:

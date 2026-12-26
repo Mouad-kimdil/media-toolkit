@@ -653,6 +653,34 @@ class Menu(Quiet):
         main.run_python_script.assert_called_once_with("pdf_to_text.py")
         self.assertTrue(main.main_menu())
 
+    def test_given_after_the_command(self):
+        self.patch(history, "FILE", os.path.join(self.dir, "none.json"))
+        self.patch(os, "environ", {**os.environ, "TOOLKIT_FROM": self.dir})
+        for name in ("my book.pdf", "notes.doc"):
+            open(os.path.join(self.dir, name), "w").close()
+        self.patch(builtins, "input", lambda text: "2")
+        for given, wanted in (
+            (["my book.pdf"], ("pdf_dark_mode.py", os.path.join(self.dir, "my book.pdf"))),
+            (["."], ("pdf_dark_mode.py", self.dir)),
+            (["https://a.com/1", "www.b.com/2"], ("video_download.py", "https://a.com/1", "www.b.com/2")),
+            (["2"], ("anime.py",)),
+            (["notes.doc"], None), (["c"], None), (["missing.pdf"], None), (["a.pdf", "b.pdf"], None),
+        ):
+            with self.subTest(given):
+                run = self.patch(main, "run_python_script", mock.Mock())
+                main.open_directly(given)
+                self.assertEqual(run.mock_calls, [mock.call(*wanted)] if wanted else [])
+
+
+class Paths(Quiet):
+    def test_typed_paths_start_where_the_toolkit_was_started(self):
+        self.patch(os, "environ", {**os.environ, "TOOLKIT_FROM": self.dir})
+        open(os.path.join(self.dir, "a b.pdf"), "w").close()
+        for typed in ("a b.pdf", "'a b.pdf'", "a\\ b.pdf", "./a b.pdf", os.path.join(self.dir, "a b.pdf")):
+            self.assertEqual(ui.typed_path(typed), os.path.join(self.dir, "a b.pdf"))
+        self.assertEqual(ui.typed_path("~"), os.path.expanduser("~"))
+        self.assertEqual(ui.typed_path(" "), "")
+
 
 class History(Quiet):
     def setUp(self):
