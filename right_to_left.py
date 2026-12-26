@@ -178,9 +178,9 @@ def _read_line(glyphs: list[Glyph], mostly_rtl: bool) -> str:
     return re.sub(" {2,}", " ", text).strip()
 
 
-def _plain_letters(text: str) -> str:
+def _plain_letters(text: str, persian: bool) -> str:
     """Letters as they are typed, so that searching works."""
-    if not PERSIAN.search(text):
+    if not persian:
         text = text.translate(MAC_LETTERS)
     text = SHAPES.sub(lambda m: "".join(unicodedata.normalize("NFKC", c).strip() for c in m.group()), text)
     return unicodedata.normalize("NFC", STRETCH.sub("", text))
@@ -207,8 +207,8 @@ def _stored_text(line: dict) -> str:
     return "".join(c["c"] for span in line["spans"] for c in span["chars"]).rstrip()
 
 
-def read_page(page: pymupdf.Page, textpage: pymupdf.TextPage | None = None) -> str:
-    """The text of a page that has some right-to-left writing."""
+def read_blocks(page: pymupdf.Page, textpage: pymupdf.TextPage | None = None) -> list[list[tuple[str, pymupdf.Rect, float]]]:
+    """The blocks of a page that has some right-to-left writing: lines with their place and letter size."""
     stored_blocks = [b.get("lines", []) for b in page.get_text("rawdict", flags=FLAGS, textpage=textpage)["blocks"]]
     extras_first = sum(_Letters(line).order_votes() for lines in stored_blocks for line in lines) > 0
     blocks = []
@@ -218,8 +218,19 @@ def read_page(page: pymupdf.Page, textpage: pymupdf.TextPage | None = None) -> s
         result = []
         for row in _rows(lines):
             if not any(HAS_RTL.search(_stored_text(line)) for line in row) or any(line["dir"][0] < 0.99 for line in row):
-                result += map(_stored_text, row)
+                texts = [(_stored_text(line), [line]) for line in row]
             else:
-                result.append(_read_line([g for line in row for g in _Letters(line).glyphs(extras_first)], mostly_rtl))
-        blocks.append("\n".join(line for line in result if line))
-    return _plain_letters("\n".join(b for b in blocks if b)) + "\n"
+                texts = [(_read_line([g for line in row for g in _Letters(line).glyphs(extras_first)], mostly_rtl), row)]
+            for text, pieces in texts:
+                place = pymupdf.Rect(pieces[0]["bbox"])
+                for piece in pieces[1:]:
+                    place |= piece["bbox"]
+                result.append((text, place, max(s["size"] for piece in pieces for s in piece["spans"])))
+        blocks.append([line for line in result if line[0]])
+    persian = any(PERSIAN.search(text) for lines in blocks for text, _, _ in lines)
+    return [[(_plain_letters(text, persian), place, size) for text, place, size in lines] for lines in blocks if lines]
+
+
+def read_page(page: pymupdf.Page, textpage: pymupdf.TextPage | None = None) -> str:
+    """The text of a page that has some right-to-left writing."""
+    return "\n".join(text for lines in read_blocks(page, textpage) for text, _, _ in lines) + "\n"

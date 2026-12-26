@@ -25,11 +25,12 @@ TOOLS = {
     "4": ("Convert PDF to text", "Normal and scanned PDFs", "pdf_to_text.py"),
     "5": ("Convert PDF to dark", "Click the look you want", "pdf_dark_mode.py"),
     "6": ("Make scans searchable", "Search and copy text in scanned PDFs", "searchable_pdf.py"),
-    "7": ("Subtitles for your video", "Arabic, for a file you already have", "video_subtitles.py"),
-    "8": ("Subtitle look", "Size, letters and background, by clicking", "choose_look.py"),
+    "7": ("Convert PDF to EPUB", "A book that fits your phone", "pdf_to_epub.py"),
+    "8": ("Subtitles for your video", "Arabic, for a file you already have", "video_subtitles.py"),
+    "9": ("Subtitle look", "Size, letters and background, by clicking", "choose_look.py"),
 }
-PDF_TOOLS = ("4", "5", "6")
-VIDEO_TOOLS = ("7",)
+PDF_TOOLS = ("4", "5", "6", "7")
+VIDEO_TOOLS = ("8",)
 
 
 def run_python_script(script_name: str, *args: str) -> None:

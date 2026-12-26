@@ -1,6 +1,6 @@
 # Media & PDF Toolkit
 
-A single entry point to **watch movies/series** and **anime** with Arabic subtitles, **download videos** (YouTube, etc.), and **work with PDFs** (extract text or convert to dark mode). No programming knowledge needed—run one script and follow the menu.
+A single entry point to **watch movies/series** and **anime** with Arabic subtitles, **download videos** (YouTube, etc.), and **work with PDFs** (text, dark mode, searchable scans, EPUB). No programming knowledge needed—run one script and follow the menu.
 
 **Platforms:** macOS, Linux
 
@@ -23,8 +23,9 @@ On first run, the script creates a virtual environment, installs dependencies, a
 | 4 | Convert PDF to text | Extract all text to a `.txt` file |
 | 5 | Convert PDF to dark | Create a dark-mode version of a PDF |
 | 6 | Make scans searchable | Search and copy the text of a scanned PDF |
-| 7 | Subtitles for your video | Arabic subtitles for a video file, or a folder of episodes, that you already have |
-| 8 | Subtitle look | Choose the size, letters and background once, for every video |
+| 7 | Convert PDF to EPUB | A book for your phone or e-reader, with text that fits the screen |
+| 8 | Subtitles for your video | Arabic subtitles for a video file, or a folder of episodes, that you already have |
+| 9 | Subtitle look | Choose the size, letters and background once, for every video |
 | c | Continue | Go on with the last movie or episode, where you stopped it (shown once you have watched something) |
 | h | Watched | Everything you watched, to go on with any of it |
 | q | Quit | Exit |
@@ -142,7 +143,7 @@ Only the episode you play is looked up, and everything is kept in `~/.cache/medi
 
 ### PDFs: one file or a whole folder
 
-Options 4, 5 and 6 accept a **PDF** or a **folder of PDFs** (type it, or drag it into the terminal). For a folder you answer the questions once. Files that were already converted are skipped, so you can stop with Ctrl+C and go on later, and one damaged file doesn't stop the others.
+Options 4 to 7 accept a **PDF** or a **folder of PDFs** (type it, or drag it into the terminal). For a folder you answer the questions once. Files that were already converted are skipped, so you can stop with Ctrl+C and go on later, and one damaged file doesn't stop the others.
 
 ### 4) Convert PDF to text
 
@@ -167,9 +168,20 @@ Text stays sharp and searchable, photos keep their colours, and scanned pages lo
 
 The new `*_searchable.pdf` looks exactly like the original, with invisible text over the words in the pictures, so searching, selecting and copying work, also in Arabic.
 
-### 7) Subtitles for your video
+### 7) Convert PDF to EPUB
 
-1. Choose **7) Subtitles for your video** and give a video, or a folder with episodes.
+Choose **7) Convert PDF to EPUB** and enter the PDF. The new `.epub` opens in Apple Books, Google Play Books, Kindle (with “Send to Kindle”) and other readers, where you can change the size of the text.
+
+- Lines become paragraphs again, and page numbers and running titles are left out.
+- The chapters come from the PDF's own table of contents, or from its biggest headings.
+- Photos, diagrams and tables with lines are kept as pictures, and programs keep their layout.
+- Arabic books open from right to left. Scanned books are read first, like in option 4 (their pictures are not kept).
+
+A PDF doesn't say what is a heading or a paragraph, so this is recognised by size and position. Books and articles work well; magazines and brochures come out less tidy.
+
+### 8) Subtitles for your video
+
+1. Choose **8) Subtitles for your video** and give a video, or a folder with episodes.
 2. Confirm which film or series it is. It is guessed from the file name (once per series for a folder).
 
 The subtitles are saved next to the video as `name.ar.srt`, where players find them by themselves. They come from the first of these that works:
@@ -180,9 +192,9 @@ The subtitles are saved next to the video as `name.ar.srt`, where players find t
 
 If the timing can't be checked, it says so. Subtitles stored as pictures (some Blu-ray and DVD copies) can't be translated.
 
-### 8) Subtitle look
+### 9) Subtitle look
 
-Choose **8) Subtitle look** and click the size, the letters and the background you like. The pictures are drawn by the real player, over a dark and a bright scene. From then on every video uses that look, in mpv, VLC and IINA. Choose 8 again to change it or to go back to the player's own look.
+Choose **9) Subtitle look** and click the size, the letters and the background you like. The pictures are drawn by the real player, over a dark and a bright scene. From then on every video uses that look, in mpv, VLC and IINA. Choose 9 again to change it or to go back to the player's own look.
 
 ---
 
@@ -211,6 +223,7 @@ Choose **8) Subtitle look** and click the size, the letters and the background y
 | **pdf_files.py** | Shared by the PDF tools: choose files and folders, save the results. |
 | **downloads.py** | One-time downloads (translator, scan languages). |
 | **pdf_dark_mode.py** | PDF → dark mode. |
+| **pdf_to_epub.py**, **epub.py** | PDF → EPUB. |
 | **picture_menu.py** | The page where you click a picture to choose. |
 | **settings.py** | Remembers small choices, such as the last look. |
 | **ui.py** | Shared CLI helpers (prompts, sections). |

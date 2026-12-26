@@ -6,6 +6,7 @@ import hashlib
 import http.server
 import io
 import random
+import re
 import json
 import os
 import sys
@@ -14,6 +15,8 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree
+import zipfile
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -27,6 +30,7 @@ import main
 import numpy as np
 import pdf_dark_mode
 import pdf_files
+import pdf_to_epub
 import pdf_to_text
 import searchable_pdf
 import text_layer
@@ -614,6 +618,100 @@ class Searchable(Quiet):
             searchable_pdf.check(doc)
 
 
+class Epub(Quiet):
+    LONG = "This is a sentence that is long enough to fill the line of a page in a normal book, and it goes"
+
+    def convert(self, doc, **options):
+        out = os.path.join(self.dir, "book.epub")
+        said = pdf_to_epub.convert(pymupdf.open("pdf", doc.tobytes()), out, **options)
+        with zipfile.ZipFile(out) as book:
+            self.assertEqual(book.infolist()[0].filename, "mimetype")
+            self.files = {n: book.read(n) for n in book.namelist()}
+        for name, data in self.files.items():
+            if name.endswith((".xhtml", ".opf", ".ncx", ".xml")):
+                xml.etree.ElementTree.fromstring(data)  # raises if it isn't well-formed
+        self.text = "".join(d.decode() for n, d in self.files.items() if "chapter" in n)
+        return said
+
+    def book(self, pages=6, outline=False):
+        doc = pymupdf.open()
+        for n in range(1, pages + 1):
+            page = doc.new_page(width=500, height=700)
+            page.insert_text((50, 40), f"{n}   My running title", fontsize=9)
+            page.insert_text((245, 680), str(n), fontsize=9)
+            y = 100
+            if n % 2:
+                page.insert_text((50, y), f"Chapter {n}", fontsize=22)
+                y += 40
+            for k in range(3):
+                page.insert_text((50, y + 14 * k), self.LONG[:88], fontsize=10)
+            page.insert_text((50, y + 42), "on to a short end." if n % 2 else "and it is never finish-", fontsize=10)
+            page.insert_text((50, y + 80), "A second & <last> paragraph.", fontsize=10) if n % 2 else None
+        if outline:
+            doc.set_toc([[1, "One", 1], [2, "Inside", 2], [1, "Two", 4], [1, "Three", 5]])
+        return doc
+
+    def test_paragraphs_and_chapters(self):
+        self.assertIn("3 chapters", self.convert(self.book()))
+        self.assertNotIn("running title", self.text)
+        self.assertNotRegex(self.text, r"<p>\W*\d\W*</p>")
+        self.assertIn(f"{self.LONG[:88].strip()} on to a short end.</p>", self.text)
+        self.assertIn("A second &amp; &lt;last&gt; paragraph.", self.text)
+        self.assertIn(b"Chapter 3", self.files["OEBPS/nav.xhtml"])
+
+    def test_outline_becomes_the_table_of_contents(self):
+        self.convert(self.book(outline=True))
+        nav = self.files["OEBPS/nav.xhtml"].decode()
+        self.assertRegex(nav, r'One</a><ol><li><a href="[^"]+">Inside</a></li></ol></li><li><a href="[^"]+">Two')
+        for file, place in re.findall(r'href="(chapter\d+\.xhtml)#(p\d+)"', nav):
+            self.assertIn(f'id="{place}"'.encode(), self.files["OEBPS/" + file])
+
+    def test_pictures_are_kept(self):
+        doc = self.book()
+        photo = pymupdf.Pixmap(pymupdf.csRGB, 40, 40, bytes(range(256)) * 18 + bytes(192), False)
+        doc[1].insert_image(pymupdf.Rect(100, 300, 300, 450), pixmap=photo)
+        self.assertIn("1 picture", self.convert(doc))
+        self.assertIn('<img src="images/', self.text)
+
+    def test_headings_are_not_running_titles(self):
+        doc = pymupdf.open()
+        for n in range(1, 7):
+            page = doc.new_page(width=500, height=700)
+            page.insert_text((50, 60), f"Article {n}", fontsize=18)
+            page.insert_text((50, 100), self.LONG, fontsize=9)
+        self.convert(doc)
+        self.assertEqual(len(re.findall("Article \\d</h", self.text)), 6)
+
+    def test_arabic_book_opens_from_right_to_left(self):
+        page = pdf_to_epub.Page(0, pymupdf.Rect(0, 0, 500, 700),
+                                [[pdf_to_epub.Line("هذا كتاب قصير", pymupdf.Rect(300, 100, 450, 112), 10)]])
+        self.patch(pdf_to_epub, "read_page", lambda p: page)
+        self.convert(self.book(pages=1))
+        self.assertIn(b'page-progression-direction="rtl"', self.files["OEBPS/content.opf"])
+        self.assertIn(b'dir="rtl"', self.files["OEBPS/chapter1.xhtml"])
+
+    def test_symbols_of_a_font_are_not_taken_for_marks(self):
+        lines = [["one \ue000\ue0ff\u00ad"], ["Two \ue003"]]
+        page = pdf_to_epub.Page(0, pymupdf.Rect(0, 0, 500, 700), [
+            [pdf_to_epub.Line(pdf_to_epub._clean(text), pymupdf.Rect(50, 100 + 50 * i, 400, 112 + 50 * i), 10)]
+            for i, (text,) in enumerate(lines)])
+        self.patch(pdf_to_epub, "read_page", lambda p: page)
+        self.convert(self.book(pages=1))
+        self.assertIn("<p>one</p>\n<p>Two</p>", self.text)
+
+    def test_scanned_book(self):
+        doc = pymupdf.open()
+        page = doc.new_page()
+        page.insert_image(page.rect, pixmap=pymupdf.Pixmap(pymupdf.csGRAY, 60, 80, b"\xf0" * 4800, False))
+        self.patch(pdf_to_epub.scans, "prepare", lambda languages: True)
+        rows = ["level block_num par_num line_num left top width height text".split(),
+                "5 1 1 1 200 200 300 40 Words".split(), "5 1 1 2 200 250 300 40 joined.".split(),
+                "5 1 2 1 200 330 300 40 Another".split()]
+        self.patch(pdf_to_epub.scans, "_tesseract", lambda *args: "\n".join("\t".join(row) for row in rows))
+        self.convert(doc, languages=("eng",))
+        self.assertIn("<p>Words joined.</p>\n<p>Another</p>", self.text)
+
+
 class OwnVideo(Quiet):
     def setUp(self):
         super().setUp()
@@ -723,7 +821,7 @@ class Menu(Quiet):
     def test_choices(self):
         self.patch(history, "FILE", os.path.join(self.dir, "none.json"))
         self.patch(main, "run_python_script", mock.Mock())
-        self.patch(builtins, "input", mock.Mock(side_effect=["9", "4", "q"]))
+        self.patch(builtins, "input", mock.Mock(side_effect=["99", "4", "q"]))
         self.assertFalse(main.main_menu())
         main.run_python_script.assert_called_once_with("pdf_to_text.py")
         self.assertTrue(main.main_menu())

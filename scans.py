@@ -81,18 +81,24 @@ def read_text(png: bytes, languages: tuple[str, ...]) -> str | None:
     return text if text is None else text.strip()
 
 
-def read_words(png: bytes, languages: tuple[str, ...]) -> list[list[Word]] | None:
-    """The lines of a page, each a list of words with their place on the page."""
+def read_paragraphs(png: bytes, languages: tuple[str, ...]) -> list[list[list[Word]]] | None:
+    """The paragraphs of a page: lines, each a list of words with their place on the page."""
     table = _tesseract(png, languages, "-c", "tessedit_create_tsv=1")
     if table is None:
         return None
-    lines: dict[tuple, list[Word]] = {}
+    paragraphs: dict[tuple, dict[str, list[Word]]] = {}
     for row in csv.DictReader(io.StringIO(table), delimiter="\t", quoting=csv.QUOTE_NONE):
         if row["level"] == "5" and (row["text"] or "").strip():
             left, top, width, height = (int(row[k]) * 72 / DPI for k in ("left", "top", "width", "height"))
-            line = lines.setdefault((row["block_num"], row["par_num"], row["line_num"]), [])
+            line = paragraphs.setdefault((row["block_num"], row["par_num"]), {}).setdefault(row["line_num"], [])
             line.append((row["text"].strip(), left, top, left + width, top + height))
-    return list(lines.values())
+    return [list(lines.values()) for lines in paragraphs.values()]
+
+
+def read_words(png: bytes, languages: tuple[str, ...]) -> list[list[Word]] | None:
+    """Just the lines."""
+    paragraphs = read_paragraphs(png, languages)
+    return None if paragraphs is None else [line for lines in paragraphs for line in lines]
 
 
 def read_pages(doc: pymupdf.Document, numbers: list[int], languages: tuple[str, ...],
