@@ -11,18 +11,15 @@ import os
 import sys
 from dataclasses import dataclass
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, SCRIPT_DIR)
-import settings
-from picture_menu import Picture, choose
-from ui import prompt, section, typed_path
+import numpy as np
 
-try:
-    import numpy as np
-    import pymupdf
-except ImportError:
-    print("  PyMuPDF and numpy are required. Run ./run.sh to install them.")
-    sys.exit(1)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pdf_files
+import settings
+from pdf_files import megabytes, pymupdf
+from picture_menu import Picture, choose
+from text_layer import add_resources
+from ui import section
 
 Color = tuple[float, float, float]  # red, green, blue from 0 to 1
 
@@ -164,25 +161,6 @@ class DarkMaker:
             self.doc.update_stream(self.streams[data], data)
         return self.streams[data]
 
-    def _add_states(self, page: pymupdf.Page) -> None:
-        """Register the blend modes in the page's resources, wherever those are stored."""
-        kind, value = self.doc.xref_get_key(page.xref, "Resources")
-        parent = page.xref
-        while kind == "null":  # inherited from a parent node
-            up, node = self.doc.xref_get_key(parent, "Parent")
-            if up != "xref":
-                kind, value = "dict", "<<>>"
-                break
-            parent = int(node.split()[0])
-            kind, value = self.doc.xref_get_key(parent, "Resources")
-        if parent != page.xref or value == "<<>>":
-            self.doc.xref_set_key(page.xref, "Resources", value)
-        owner, path = (int(value.split()[0]), "") if kind == "xref" else (page.xref, "Resources/")
-        kind, value = self.doc.xref_get_key(owner, path + "ExtGState")
-        owner, path = (int(value.split()[0]), "") if kind == "xref" else (owner, path + "ExtGState/")
-        for name, xref in self.states.items():
-            self.doc.xref_set_key(owner, path + name, f"{xref} 0 R")
-
     def darken(self, page: pymupdf.Page) -> None:
         rotation = page.rotation
         page.set_rotation(0)  # so that all positions below are simple
@@ -202,23 +180,18 @@ class DarkMaker:
                     self._stream(b"\n" + _layers(area, photos, look.paper, look.ink, self.style))]
         self.doc.xref_set_key(page.xref, "Contents", "[" + " ".join(f"{x} 0 R" for x in contents) + "]")
         self.doc.xref_set_key(page.xref, "Group", "<</S/Transparency/CS/DeviceRGB/I true>>")
-        self._add_states(page)
+        add_resources(self.doc, page, "ExtGState", self.states)
 
 
-def convert_pdf_to_dark_mode(input_path: str, output_path: str, style: Style) -> bool:
-    try:
-        with pymupdf.open(input_path) as doc:
-            maker, total = DarkMaker(doc, style), len(doc)
-            for number, page in enumerate(doc, 1):
-                maker.darken(page)
-                if number % 10 == 0 or number == total:
-                    print(f"\r  Page {number}/{total}", end="", flush=True)
-            print()
-            doc.save(output_path, garbage=1, deflate=True)
-        return True
-    except Exception as e:
-        print(f"\n  Error: {e}")
-        return False
+def convert_pdf_to_dark_mode(doc: pymupdf.Document, output_path: str, style: Style) -> str:
+    maker, total = DarkMaker(doc, style), len(doc)
+    for number, page in enumerate(doc, 1):
+        maker.darken(page)
+        if number % 10 == 0 or number == total:
+            print(f"\r  Page {number}/{total}", end="", flush=True)
+    print()
+    doc.save(output_path, garbage=1, deflate=True)
+    return megabytes(output_path)
 
 
 # ─── Preview ─────────────────────────────────────────────────────────────────
@@ -230,26 +203,25 @@ def sample_page(doc: pymupdf.Document) -> int:
     return max(pages, key=lambda n: (len(doc[n].get_text()) + 500 * bool(doc[n].get_images()), n > 0))
 
 
-def make_previews(input_path: str) -> list[Picture]:
+def make_previews(doc: pymupdf.Document) -> list[Picture]:
     """One page of the document in every style."""
     pictures = []
-    with pymupdf.open(input_path) as doc:
-        number = sample_page(doc)
-        zoom = 900 / max(1, doc[number].rect.width)
-        for key, style in STYLES.items():
-            with pymupdf.open() as single:
-                single.insert_pdf(doc, from_page=number, to_page=number)
-                DarkMaker(single, style).darken(single[0])
-                with pymupdf.open("pdf", single.tobytes()) as dark:
-                    pix = dark[0].get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
-            pictures.append(Picture(key, style.name, style.description, pix.tobytes("png")))
+    number = sample_page(doc)
+    zoom = 900 / max(1, doc[number].rect.width)
+    for key, style in STYLES.items():
+        with pymupdf.open() as single:
+            single.insert_pdf(doc, from_page=number, to_page=number)
+            DarkMaker(single, style).darken(single[0])
+            with pymupdf.open("pdf", single.tobytes()) as dark:
+                pix = dark[0].get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+        pictures.append(Picture(key, style.name, style.description, pix.tobytes("png")))
     return pictures
 
 
-def pick_style(input_path: str) -> Style:
+def pick_style(doc: pymupdf.Document) -> Style:
     section("Choose a look")
     print("  Preparing a page of your PDF in each look…")
-    choice = choose("Click the look you want", os.path.basename(input_path), make_previews(input_path),
+    choice = choose("Click the look you want", os.path.basename(doc.name), make_previews(doc),
                     last=settings.get("dark_style"))
     settings.put("dark_style", choice)
     return STYLES[choice]
@@ -257,56 +229,15 @@ def pick_style(input_path: str) -> Style:
 
 # ─── Main flow ───────────────────────────────────────────────────────────────
 
-def get_pdf_path() -> str | None:
-    while True:
-        path = typed_path(prompt("Path to the PDF file"))
-        if not path:
-            return None
-        if not os.path.isfile(path):
-            print(f"  File not found: {path}")
-            continue
-        try:
-            with pymupdf.open(path) as doc:
-                if doc.is_pdf and not doc.needs_pass:
-                    return path
-                print("  This PDF is protected by a password." if doc.is_pdf else "  Please choose a PDF file.")
-        except Exception:
-            print("  This file can't be read as a PDF.")
+def setup(first: pymupdf.Document, many: bool) -> pdf_files.Convert:
+    style = pick_style(first)
+    print("\n  Converting…")
+    return lambda doc, out: convert_pdf_to_dark_mode(doc, out, style)
 
 
-def get_output_path(input_path: str) -> str:
-    base_name = os.path.splitext(os.path.basename(input_path))[0]
-    default = os.path.join(os.path.dirname(input_path), f"{base_name}_dark.pdf")
-    while True:
-        out = typed_path(prompt("Save dark-mode PDF to (or Enter for default)", default))
-        if os.path.isdir(out):
-            out = os.path.join(out, f"{base_name}_dark.pdf")
-        elif not out.lower().endswith(".pdf"):
-            out += ".pdf"
-        if os.path.realpath(out) == os.path.realpath(input_path):
-            print("  That would overwrite the original. Choose another name.")
-            continue
-        os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
-        return out
-
-
-def main():
-    section("Convert PDF to dark mode")
-    print("  Photos keep their colours. Text, diagrams and scanned pages turn dark.")
-    print()
-    input_path = get_pdf_path()
-    if not input_path:
-        print("  Cancelled.")
-        return
-    output_path = get_output_path(input_path)
-    style = pick_style(input_path)
-    print()
-    print("  Converting…")
-    if convert_pdf_to_dark_mode(input_path, output_path, style):
-        size_mb = os.path.getsize(output_path) / (1024 * 1024)
-        print(f"  Saved: {output_path}  ({size_mb:.1f} MB)")
-    else:
-        print("  Conversion failed.")
+def main() -> None:
+    pdf_files.run("Convert PDF to dark mode", "Photos keep their colours. Text, diagrams and scanned pages turn dark.",
+                  "_dark.pdf", setup)
 
 
 if __name__ == "__main__":

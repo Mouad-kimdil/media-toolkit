@@ -8,18 +8,11 @@ import os
 import re
 import sys
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, SCRIPT_DIR)
-from ui import ask_yes_no, prompt, section, typed_path
-
-try:
-    import pymupdf
-except ImportError:
-    print("  PyMuPDF is required. Run ./run.sh to install it.")
-    sys.exit(1)
-
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pdf_files
 import right_to_left
 import scans
+from pdf_files import NothingToDo, pymupdf
 
 CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f\ufeff]")
 SPLIT_WORD = re.compile(r"(-?)([^\W\d_]{2,})[-\u2010]\n([^\W\d_]+)(\S*) ?")
@@ -63,7 +56,13 @@ def join_split_words(text: str) -> str:
     return SPLIT_WORD.sub(join, text)
 
 
-def read_document(doc: pymupdf.Document) -> str:
+def find_scans(doc: pymupdf.Document) -> list[int]:
+    return [number for number, page in enumerate(doc) if is_scan(page, page_text(page))]
+
+
+def read_document(doc: pymupdf.Document, languages: tuple[str, ...] | None = None) -> str:
+    """All the text. `languages` are those of scanned pages; None = ask when there are any."""
+    several = languages is not None
     texts, scanned = [], []
     for number, page in enumerate(doc):
         texts.append(page_text(page))
@@ -73,8 +72,9 @@ def read_document(doc: pymupdf.Document) -> str:
             print(f"\r  Page {number + 1}/{len(doc)}", end="", flush=True)
     print()
     if scanned:
-        languages = scans.ask_language(len(scanned), len(doc))
-        found = scans.read_pages(doc, scanned, languages) if languages and scans.prepare(languages) else {}
+        if not several:
+            languages = scans.ask_language_for(len(scanned), len(doc))
+        found = scans.read_pages(doc, scanned, languages, keep=not several) if languages and scans.prepare(languages) else {}
         for number, text in found.items():
             texts[number] = text
         if len(found) < len(scanned):
@@ -84,79 +84,25 @@ def read_document(doc: pymupdf.Document) -> str:
 
 # ─── Main flow ───────────────────────────────────────────────────────────────
 
-def open_pdf() -> pymupdf.Document | None:
-    """Ask for a PDF until one can be read. Enter cancels."""
-    while path := typed_path(prompt("Path to the PDF file (Enter = cancel)")):
-        if not os.path.isfile(path):
-            print(f"  File not found: {path}")
-            continue
-        try:
-            doc = pymupdf.open(path)
-        except Exception:  # PyMuPDF raises several kinds
-            print("  This file can't be read as a PDF.")
-            continue
-        if not doc.is_pdf:
-            print("  Please choose a PDF file.")
-        elif not doc.needs_pass:
-            return doc
-        else:
-            while password := prompt("This PDF is locked. Its password (Enter = cancel)"):
-                if doc.authenticate(password):
-                    return doc
-                print("  That's not the right password.")
-        doc.close()
-    return None
-
-
-def get_output_path(input_path: str) -> str:
-    folder, name = os.path.split(os.path.splitext(input_path)[0])
-    default, number = os.path.join(folder, f"{name}.txt"), 2
-    while os.path.exists(default):  # never suggest replacing a file
-        default, number = os.path.join(folder, f"{name} ({number}).txt"), number + 1
-    while True:
-        out = typed_path(prompt("Save text to (Enter = same folder)", default))
-        if os.path.isdir(out):
-            out = os.path.join(out, f"{name}.txt")
-        elif not out.lower().endswith(".txt"):
-            out += ".txt"
-        if os.path.exists(out) and not ask_yes_no(f"{os.path.basename(out)} already exists. Replace it?"):
-            continue
-        out_dir = os.path.dirname(out) or "."
-        try:
-            os.makedirs(out_dir, exist_ok=True)
-        except OSError as e:
-            print(f"  Can't use that folder: {e}")
-            continue
-        if os.access(out if os.path.exists(out) else out_dir, os.W_OK):
-            return out
-        print("  That folder can't be written to. Choose another one.")
-
-
-def main():
-    section("Convert PDF to text")
-    print("  Extracts all text from the PDF and saves it to a .txt file.")
-    print()
-    doc = open_pdf()
-    if not doc:
-        print("  Cancelled.")
-        return
-    with doc:
-        output_path = get_output_path(doc.name)
-        try:
-            text = read_document(doc)
-        except Exception as e:  # a damaged page
-            print(f"\n  Error: {e}")
-            return
+def convert(doc: pymupdf.Document, out: str, languages: tuple[str, ...] | None = None) -> str:
+    text = read_document(doc, languages)
     if not text.strip():
-        print("  No text was found, so nothing was saved.")
-        return
-    try:
-        with open(output_path, "w", encoding="utf-8", errors="replace") as f:
-            f.write(text + "\n")
-    except OSError as e:
-        print(f"  Couldn't save the text: {e}")
-        return
-    print(f"  Saved to: {output_path}  ({len(text.split()):,} words)")
+        raise NothingToDo("No text was found, so nothing was saved.")
+    with open(out, "w", encoding="utf-8", errors="replace") as f:
+        f.write(text + "\n")
+    return f"{len(text.split()):,} words"
+
+
+def setup(first: pymupdf.Document, many: bool) -> pdf_files.Convert:
+    if not many:
+        return convert
+    print("  Some of them may be scanned books.")
+    languages = scans.ask_language()
+    return lambda doc, out: convert(doc, out, languages)
+
+
+def main() -> None:
+    pdf_files.run("Convert PDF to text", "Extracts all text from the PDF and saves it to a .txt file.", ".txt", setup)
 
 
 if __name__ == "__main__":

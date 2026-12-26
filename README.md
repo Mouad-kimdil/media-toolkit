@@ -19,9 +19,10 @@ On first run, the script creates a virtual environment, installs dependencies, a
 |---|--------|-------------|
 | 1 | Watch movies / series | Search by name → pick a source → watch or download with Arabic subtitles |
 | 2 | Watch anime | Same, with every aired episode; also uses ani-cli |
-| 3 | Download videos | Paste URL → single or playlist → MP4/MP3 (yt-dlp) |
+| 3 | Download videos | Paste one link, a playlist or a list of links → MP4/MP3 (yt-dlp) |
 | 4 | Convert PDF to text | Extract all text to a `.txt` file |
 | 5 | Convert PDF to dark | Create a dark-mode version of a PDF |
+| 6 | Make scans searchable | Search and copy the text of a scanned PDF |
 | c | Continue | Go on with the last movie or episode, where you stopped it (shown once you have watched something) |
 | h | Watched | Everything you watched, to go on with any of it |
 | q | Quit | Exit |
@@ -111,10 +112,14 @@ Only the episode you play is looked up, and everything is kept in `~/.cache/medi
 ### 3) Download videos
 
 1. Choose **3) Download videos**.
-2. Choose **single video** or **playlist** (with optional limit).
-3. Paste the **URL** (YouTube, Vimeo, etc.).
-4. Choose **MP4** or **MP3**, the quality for a playlist, and the **save folder** (default: `~/Downloads`).
+2. Choose **single video**, **playlist** (with optional limit) or **several links**.
+3. Paste the **URL** (YouTube, Vimeo, etc.). For several, paste one per line, or give a text file with the links; if one fails, the others still download.
+4. Choose **MP4** or **MP3**, the quality for a playlist or list, and the **save folder** (default: `~/Downloads`).
 5. For a single video, pick the quality (1 = best); then the download runs.
+
+### PDFs: one file or a whole folder
+
+Options 4, 5 and 6 accept a **PDF** or a **folder of PDFs** (type it, or drag it into the terminal). For a folder you answer the questions once. Files that were already converted are skipped, so you can stop with Ctrl+C and go on later, and one damaged file doesn't stop the others.
 
 ### 4) Convert PDF to text
 
@@ -131,6 +136,13 @@ Arabic text is saved in the right reading order, with normal letters that you ca
 3. Your browser opens with a page of **your PDF in four looks**: dark gray, black, warm and night blue. **Click the one you like** and the whole PDF gets it. (You can also type its number in the terminal.)
 
 Text stays sharp and searchable, photos keep their colours, and scanned pages lose their yellow paper. The page with the pictures is served by your own computer; your PDF is not uploaded anywhere.
+
+### 6) Make scans searchable
+
+1. Choose **6) Make scans searchable**, enter the PDF and choose its language.
+2. Say yes to **“Make the pages dark too?”** if you want both at once.
+
+The new `*_searchable.pdf` looks exactly like the original, with invisible text over the words in the pictures, so searching, selecting and copying work, also in Arabic.
 
 ---
 
@@ -153,6 +165,8 @@ Text stays sharp and searchable, photos keep their colours, and scanned pages lo
 | **pdf_to_text.py** | PDF → text. |
 | **right_to_left.py** | Puts Arabic text from a PDF in reading order. |
 | **scans.py** | Reads scanned pages with Tesseract. |
+| **searchable_pdf.py**, **text_layer.py**, **invisible.ttf** | Scanned PDF → searchable PDF. The empty font comes from Tesseract (Apache 2.0). |
+| **pdf_files.py** | Shared by the PDF tools: choose files and folders, save the results. |
 | **downloads.py** | One-time downloads (translator, scan languages). |
 | **pdf_dark_mode.py** | PDF → dark mode. |
 | **picture_menu.py** | The page where you click a picture to choose. |

@@ -25,7 +25,10 @@ import history
 import main
 import numpy as np
 import pdf_dark_mode
+import pdf_files
 import pdf_to_text
+import searchable_pdf
+import text_layer
 import picker
 import picture_menu
 import player_shim
@@ -55,6 +58,7 @@ class Quiet(unittest.TestCase):
         self.dir = folder.name
         arabic_subs._state.clear()  # and never touch the real cache
         self.patch(arabic_subs, "CACHE_DIR", os.path.join(self.dir, "cache"))
+        self.patch(sys, "argv", ["tool"])
 
     def patch(self, target, name, *args, **kwargs):
         patcher = mock.patch.object(target, name, *args, **kwargs)
@@ -304,6 +308,27 @@ class VideoDownload(Quiet):
         self.assertEqual(build("18"), "18")
         self.assertTrue(build("137").startswith("137+bestaudio"))
 
+    def test_playlist_limit_must_be_a_number(self):
+        for answers, limit in ((["ten", "10"], 10), (["0", "-3", ""], None), ([""], None)):
+            self.patch(builtins, "input", mock.Mock(side_effect=answers))
+            self.assertEqual(video_download.get_playlist_limit(), limit)
+
+    def test_several_links(self):
+        path = os.path.join(self.dir, "my links.txt")
+        with open(path, "w") as f:
+            f.write("https://a.com/3\n\nb.com/4\n")
+        self.patch(builtins, "input", mock.Mock(side_effect=["https://a.com/1 https://a.com/2", "https://a.com/1", "hello", path, ""]))
+        self.assertEqual(video_download.get_urls(), ["https://a.com/1", "https://a.com/2", "https://a.com/3", "https://b.com/4"])
+
+    def test_one_bad_link_does_not_stop_the_others(self):
+        infos = {"a": {"title": "Same"}, "b": None, "c": {"title": "Same"}, "d": {"_type": "playlist"}}
+        self.patch(video_download, "get_video_info", infos.get)
+        run = self.patch(video_download, "run_download", mock.Mock(return_value=True))
+        video_download.download_several(list("abcd"), self.dir, "mp4", 720)
+        self.assertEqual([os.path.basename(call.args[1]["outtmpl"]) for call in run.mock_calls],
+                         ["%(title)s.%(ext)s", "%(title)s [%(id)s].%(ext)s"])
+        self.assertIn("Downloaded 2 of 4", self.out.getvalue())
+
     def test_failure_is_reported(self):
         opts = {"quiet": True, "no_warnings": True, "ignoreerrors": True, "retries": 0, "extractor_retries": 0}
         with contextlib.redirect_stderr(io.StringIO()):
@@ -314,9 +339,9 @@ class DarkMode(Quiet):
     GRAY = pdf_dark_mode.STYLES["1"]
 
     def convert(self, doc, style=GRAY):
-        source, result = os.path.join(self.dir, "in.pdf"), os.path.join(self.dir, "out.pdf")
-        doc.save(source)
-        self.assertTrue(pdf_dark_mode.convert_pdf_to_dark_mode(source, result, style), self.out.getvalue())
+        result = os.path.join(self.dir, "out.pdf")
+        with pymupdf.open("pdf", doc.tobytes()) as source:
+            pdf_dark_mode.convert_pdf_to_dark_mode(source, result, style)
         return pymupdf.open(result)
 
     @staticmethod
@@ -389,8 +414,7 @@ class DarkMode(Quiet):
     def test_previews(self):
         doc = pymupdf.open()
         doc.new_page().insert_text((50, 50), "Hello")
-        doc.save(os.path.join(self.dir, "in.pdf"))
-        pictures = pdf_dark_mode.make_previews(os.path.join(self.dir, "in.pdf"))
+        pictures = pdf_dark_mode.make_previews(doc)
         self.assertEqual([p.key for p in pictures], list(pdf_dark_mode.STYLES))
         self.assertTrue(all(p.png.startswith(b"\x89PNG") for p in pictures))
 
@@ -488,22 +512,47 @@ class PdfToText(Quiet):
         self.assertIn("Hello world", self.saved("my book.txt"))
 
     def test_scanned_pages_are_recognised(self):
-        self.patch(pdf_to_text.scans, "ask_language", lambda count, total: ("eng",))
+        self.patch(pdf_to_text.scans, "ask_language_for", lambda count, total: ("eng",))
         self.patch(pdf_to_text.scans, "prepare", lambda languages: True)
-        self.patch(pdf_to_text.scans, "_read_picture", lambda png, languages: "Words from the picture")
+        self.patch(pdf_to_text.scans, "_tesseract", lambda png, languages: "Words from the picture\n")
         self.run_with(self.pdf(text=""), "")
         self.assertEqual(self.saved(), "Words from the picture\n")
 
     def test_enter_skips_a_few_illustrations_but_reads_a_scanned_book(self):
         self.patch(pdf_to_text.scans.settings, "FILE", os.path.join(self.dir, "settings.json"))
         self.patch(builtins, "input", lambda text: "")
-        self.assertEqual(pdf_to_text.scans.ask_language(3, 70), ())
-        self.assertEqual(pdf_to_text.scans.ask_language(70, 70), ("eng",))
+        self.assertEqual(pdf_to_text.scans.ask_language_for(3, 70), ())
+        self.assertEqual(pdf_to_text.scans.ask_language_for(70, 70), ("eng",))
 
     def test_nothing_is_saved_without_text(self):
-        self.patch(pdf_to_text.scans, "ask_language", lambda count, total: ())
+        self.patch(pdf_to_text.scans, "ask_language_for", lambda count, total: ())
         self.assertIn("nothing was saved", self.run_with(self.pdf(text=""), ""))
         self.assertFalse(os.path.exists(os.path.join(self.dir, "book.txt")))
+
+    def test_folder(self):
+        self.patch(pdf_to_text.scans, "ask_language", lambda: ())
+        self.pdf("a.pdf"), self.pdf("b.pdf"), self.pdf("b_dark.pdf")
+        self.pdf("locked.pdf", encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="a", owner_pw="b")
+        with open(os.path.join(self.dir, "a.txt"), "w") as f:
+            f.write("my notes")
+        with open(os.path.join(self.dir, "broken.pdf"), "w") as f:
+            f.write("nothing")
+        said = self.run_with(self.dir, "")
+        self.assertIn("4 PDFs in this folder", said)
+        self.assertIn("Converted: 1, already there: 1", said)
+        self.assertIn("Not converted: broken.pdf, locked.pdf", said)
+        self.assertEqual(self.saved("a.txt"), "my notes")
+        self.assertIn("Hello world", self.saved("b.txt"))
+
+    def test_a_failure_leaves_no_file_behind(self):
+        self.patch(pdf_to_text, "read_document", mock.Mock(side_effect=RuntimeError("damaged page")))
+        self.assertIn("damaged page", self.run_with(self.pdf(), ""))
+        self.assertEqual(os.listdir(self.dir), ["book.pdf"])
+
+    def test_file_given_after_the_command(self):
+        self.patch(sys, "argv", ["tool", self.pdf()])
+        self.run_with("")
+        self.assertIn("Hello world", self.saved())
 
     def test_words_cut_at_the_line_end(self):
         join = pdf_to_text.join_split_words
@@ -511,6 +560,54 @@ class PdfToText(Quiet):
         self.assertEqual(join("a real-time car, real-\ntime too"), "a real-time car, real-time\ntoo")
         self.assertEqual(join("state-of-\nthe-art work"), "state-of-the-art\nwork")
         self.assertEqual(join("pages 12-\n15 and Jean-\nPaul"), "pages 12-\n15 and Jean-\nPaul")
+
+
+class Searchable(Quiet):
+    WORDS = [[("Hello", 100, 100, 150, 112), ("world", 155, 100, 200, 112)],
+             [("كتاب", 300, 200, 340, 214), ("هذا", 345, 200, 370, 214)]]
+
+    def scan(self, rotation=0, crop=None):
+        doc = pymupdf.open()
+        page = doc.new_page(width=500, height=700)
+        page.insert_image(page.rect, pixmap=pymupdf.Pixmap(pymupdf.csGRAY, 50, 70, b"\xf0" * 3500, False))
+        if crop:
+            page.set_cropbox(crop)
+        page.set_rotation(rotation)
+        return doc
+
+    def test_words_are_over_their_picture(self):
+        for rotation in (0, 90, 180, 270):
+            for crop in (None, pymupdf.Rect(20, 30, 480, 660)):
+                with self.subTest(rotation=rotation, crop=crop):
+                    doc = self.scan(rotation, crop)
+                    before = doc[0].get_pixmap().samples
+                    text_layer.TextLayer(doc).add(doc[0], self.WORDS)
+                    page = pymupdf.open("pdf", doc.tobytes())[0]
+                    self.assertEqual(page.get_pixmap().samples, before)
+                    found = page.search_for("Hello world")[0] * page.rotation_matrix
+                    for got, wanted in zip(found, (100, 100, 200, 112)):
+                        self.assertAlmostEqual(got, wanted, delta=1.5)
+                    self.assertTrue(page.search_for("هذا كتاب"))
+
+    def test_letters_are_stored_as_they_are_drawn(self):
+        self.assertEqual(text_layer.as_drawn("Hello"), "Hello")
+        self.assertEqual(text_layer.as_drawn("كتاب"), "باتك")
+        self.assertEqual(text_layer.as_drawn("(عام2024"), "2024ماع)")
+
+    def test_result_is_no_longer_a_scan(self):
+        self.patch(searchable_pdf.scans, "read_pages", lambda doc, numbers, *rest: {n: self.WORDS for n in numbers})
+        for style in (None, pdf_dark_mode.STYLES["2"]):
+            out = os.path.join(self.dir, "out.pdf")
+            self.assertIn("4 words", searchable_pdf.make_searchable(self.scan(), out, ("eng",), style))
+            with pymupdf.open(out) as doc:
+                self.assertIn("Hello world", doc[0].get_text())
+                self.assertEqual(doc[0].get_pixmap().pixel(250, 350)[0] < 40, bool(style))
+
+    def test_normal_pdf_is_left_alone(self):
+        doc = pymupdf.open()
+        doc.new_page().insert_text((50, 50), "This page has real text already.")
+        with self.assertRaises(pdf_files.NothingToDo):
+            searchable_pdf.check(doc)
 
 
 class Setup(Quiet):

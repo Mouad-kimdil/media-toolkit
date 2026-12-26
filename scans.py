@@ -1,9 +1,12 @@
 """Reads the text in pictures of pages (scanned books) with Tesseract, on this computer."""
 
+import csv
+import io
 import os
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import pymupdf
@@ -11,8 +14,10 @@ import pymupdf
 import settings
 from downloads import download
 from players import ensure_command
+from text_layer import Word
 from ui import prompt_choice
 
+DPI = 200
 FOLDER = os.path.expanduser("~/.cache/media-toolkit/tessdata")
 SOURCE = "https://raw.githubusercontent.com/tesseract-ocr/{}/4.1.0/{}.traineddata"
 DATA = {  # the larger Arabic file makes about a third of the mistakes of the small one
@@ -24,24 +29,27 @@ LANGUAGES = {"1": ("Arabic", ("ara", "eng")), "2": ("English", ("eng",)), "3": (
 DIRECTION_MARKS = dict.fromkeys(map(ord, "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\f"))
 
 
-def ask_language(count: int, total: int) -> tuple[str, ...]:
-    """The language of the pages with only a picture, or nothing to leave them out."""
-    if count == total:
-        print("  All pages are pictures without text, like a scanned book.")
-    else:
-        print(f"  {count} of {total} pages have a picture but no text: scanned pages, or just illustrations.")
-    print("  Which language should be read in them?")
+def ask_language(skip: bool = True, default: str = "") -> tuple[str, ...]:
+    """The language of the scanned pages, or nothing to leave them out."""
+    print("  Which language are the scanned pages in?")
     for key, (name, _) in LANGUAGES.items():
         print(f"  {key}) {name}")
-    print("  s) Skip these pages")
-    default = settings.get("scan_language", "2")
-    if count < total / 2:  # mostly text, so these are probably illustrations
-        default = "s"
-    choice = prompt_choice("Number", [*LANGUAGES, "s"], default)
+    if skip:
+        print("  s) Skip these pages")
+    choice = prompt_choice("Number", [*LANGUAGES, *(["s"] if skip else [])], default or settings.get("scan_language", "2"))
     if choice == "s":
         return ()
     settings.put("scan_language", choice)
     return LANGUAGES[choice][1]
+
+
+def ask_language_for(count: int, total: int) -> tuple[str, ...]:
+    """Tell how many pages have only a picture, and ask for their language."""
+    if count == total:
+        print("  All pages are pictures without text, like a scanned book.")
+    else:
+        print(f"  {count} of {total} pages have a picture but no text: scanned pages, or just illustrations.")
+    return ask_language(default="s" if count < total / 2 else "")  # mostly text, so these are probably illustrations
 
 
 def prepare(languages: tuple[str, ...]) -> bool:
@@ -60,38 +68,61 @@ def prepare(languages: tuple[str, ...]) -> bool:
     return True
 
 
-def _read_picture(png: bytes, languages: tuple[str, ...]) -> str | None:
-    command = ["tesseract", "stdin", "stdout", "-l", "+".join(languages), "--psm", "3", "--tessdata-dir", FOLDER]
+def _tesseract(png: bytes, languages: tuple[str, ...], *options: str) -> str | None:
+    command = ["tesseract", "stdin", "stdout", "-l", "+".join(languages), "--psm", "3", "--tessdata-dir", FOLDER, *options]
     result = subprocess.run(command, input=png, capture_output=True, env={**os.environ, "OMP_THREAD_LIMIT": "1"})
     if result.returncode:
         return None
-    return result.stdout.decode("utf-8", "replace").translate(DIRECTION_MARKS).strip()
+    return result.stdout.decode("utf-8", "replace").translate(DIRECTION_MARKS)
 
 
-def read_pages(doc: pymupdf.Document, numbers: list[int], languages: tuple[str, ...]) -> dict[int, str]:
-    """The text of these pages. Ctrl+C stops early and keeps what was read."""
+def read_text(png: bytes, languages: tuple[str, ...]) -> str | None:
+    text = _tesseract(png, languages)
+    return text if text is None else text.strip()
+
+
+def read_words(png: bytes, languages: tuple[str, ...]) -> list[list[Word]] | None:
+    """The lines of a page, each a list of words with their place on the page."""
+    table = _tesseract(png, languages, "-c", "tessedit_create_tsv=1")
+    if table is None:
+        return None
+    lines: dict[tuple, list[Word]] = {}
+    for row in csv.DictReader(io.StringIO(table), delimiter="\t", quoting=csv.QUOTE_NONE):
+        if row["level"] == "5" and (row["text"] or "").strip():
+            left, top, width, height = (int(row[k]) * 72 / DPI for k in ("left", "top", "width", "height"))
+            line = lines.setdefault((row["block_num"], row["par_num"], row["line_num"]), [])
+            line.append((row["text"].strip(), left, top, left + width, top + height))
+    return list(lines.values())
+
+
+def read_pages(doc: pymupdf.Document, numbers: list[int], languages: tuple[str, ...],
+               read_picture: Callable = read_text, keep: bool = True) -> dict:
+    """What `read_picture` finds on these pages. Ctrl+C stops early and keeps what was read, if `keep`."""
     drawing = threading.Lock()  # PyMuPDF can only do one thing at a time
 
-    def read(number: int) -> str | None:
+    def read(number: int):
         with drawing:
-            png = doc[number].get_pixmap(dpi=200, colorspace=pymupdf.csGRAY, alpha=False).tobytes("png")
-        return _read_picture(png, languages)
+            png = doc[number].get_pixmap(dpi=DPI, colorspace=pymupdf.csGRAY, alpha=False).tobytes("png")
+        return read_picture(png, languages)
 
-    texts: dict[int, str] = {}
+    found = {}
     start = time.monotonic()
     pool = ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 2))
+    hint = "(Ctrl+C = stop and keep what was read)" if keep else ""
     try:
         jobs = {pool.submit(read, n): n for n in numbers}
-        print(f"\r  Reading scanned pages: 0/{len(numbers)} (Ctrl+C = stop and keep what was read)", end="", flush=True)
+        print(f"\r  Reading scanned pages: 0/{len(numbers)} {hint}", end="", flush=True)
         for done, job in enumerate(as_completed(jobs), 1):
-            if (text := job.result()) is not None:
-                texts[jobs[job]] = text
+            if (result := job.result()) is not None:
+                found[jobs[job]] = result
             seconds = (time.monotonic() - start) / done * (len(numbers) - done)
             left = f", about {seconds / 60:.0f} min left" if seconds > 90 else ""
             print(f"\r\033[K  Reading scanned pages: {done}/{len(numbers)}{left}", end="", flush=True)
         print()
     except KeyboardInterrupt:
+        if not keep:
+            raise
         print("\n  Stopped.")
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
-    return texts
+    return found
