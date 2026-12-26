@@ -38,6 +38,7 @@ import pymupdf
 import right_to_left
 import settings
 import sources
+import subtitle_look
 import sync
 import translate
 import ui
@@ -871,12 +872,12 @@ class PictureMenu(Quiet):
 
         def browser(url):
             get = lambda address, data=None: urllib.request.urlopen(address, data, timeout=5).read()
-            seen["page"], seen["picture"] = get(url).decode(), get(url + "2.png")
-            for wrong in (url.rsplit("/", 2)[0] + "/guess/2", url + "9"):
-                with self.assertRaises(urllib.error.HTTPError) as error:
-                    get(wrong, b"")
-                error.exception.close()
-            seen["done"] = get(url + "2", b"").decode()
+            seen["page"], seen["picture"] = get(url).decode(), get(url + "0/2.png")
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                get(url.rsplit("/", 2)[0] + "/guess/0/2", b"")
+            error.exception.close()
+            self.assertIn("Pick", get(url + "0/9", b"").decode())  # an unknown picture just shows the page again
+            seen["done"] = get(url + "0/2", b"").decode()
 
         self.assertEqual(self.choose(browser), "2")
         self.assertIn("Pick &lt;one&gt;", seen["page"])
@@ -889,6 +890,54 @@ class PictureMenu(Quiet):
         self.assertEqual(self.choose(typed="7\n2\n"), "2")
         self.assertEqual(self.choose(typed="\n"), "1")
         self.assertEqual(self.choose(typed="\n", last="2"), "2")
+
+    def test_several_questions_in_one_tab(self):
+        pages, threads = [], []
+
+        def browser(url):
+            def click_through():
+                for step, key in enumerate("212"):
+                    if step == 1:  # an old page can't answer the new question
+                        pages.append(urllib.request.urlopen(url + "0/1", b"", timeout=5).read().decode())
+                    pages.append(urllib.request.urlopen(f"{url}{step}/{key}", b"", timeout=5).read().decode())
+            threads.append(threading.Thread(target=click_through))
+            threads[0].start()
+
+        def pictures(chosen):
+            asked.append(list(chosen))
+            return self.PICTURES
+
+        asked, picked = [], []
+        steps = [picture_menu.Step(f"Question {i}", "", pictures, picked.append) for i in range(3)]
+        self.patch(picture_menu, "choose_steps", mock.Mock(wraps=picture_menu.choose_steps))
+        self.patch(picture_menu, "choose", lambda *args: picture_menu.choose_steps(steps))
+        self.assertEqual(self.choose(browser), ["2", "1", "2"])
+        threads[0].join(5)
+        self.assertEqual((asked, picked), ([[], ["2"], ["2", "1"]], ["2", "1", "2"]))
+        for page, text in zip(pages, ("Question 1", "Question 1", "Question 2", "Warm it is"), strict=True):
+            self.assertIn(text, page)
+
+
+class SubtitleLook(Quiet):
+    def setUp(self):
+        super().setUp()
+        self.patch(settings, "FILE", os.path.join(self.dir, "settings.json"))
+
+    def test_nothing_chosen_changes_nothing(self):
+        self.assertEqual(subtitle_look.arguments("vlc", "vlc"), [])
+
+    def test_every_player_gets_it(self):
+        subtitle_look.save({"size": "3", "font": "Tahoma", "background": "3"})
+        self.patch(subtitle_look, "known", lambda path, options: options)
+        self.assertIn("--sub-font=Tahoma", subtitle_look.arguments("mpv", "mpv"))
+        self.assertIn("--mpv-sub-font=Tahoma", subtitle_look.arguments("iina", "iina"))
+        self.assertIn("--freetype-background-opacity=255", subtitle_look.arguments("vlc", "vlc"))
+        subtitle_look.save(None)
+        self.assertEqual(subtitle_look.arguments("mpv", "mpv"), [])
+
+    def test_options_an_old_mpv_does_not_know_are_left_out(self):
+        self.patch(subtitle_look.subprocess, "run", lambda *a, **k: mock.Mock(stdout=" --sub-font-size   Float\n --sub-font  String\n"))
+        self.assertEqual(subtitle_look.known("old mpv", ["--sub-font=A", "--sub-border-style=background-box"]), ["--sub-font=A"])
 
 
 if __name__ == "__main__":

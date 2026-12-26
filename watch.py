@@ -7,6 +7,7 @@ import webbrowser
 
 import history
 import position
+import subtitle_look
 import video_download
 from arabic_subs import (Captions, Episode, Title, describe, get_arabic, load_anime_details, load_details,
                          refresh_anime)
@@ -78,7 +79,7 @@ def play(source: Source, subtitle_id: str, start: float = 0) -> tuple[float, flo
     name, path = player
     session = new_session()
     stopped = position_file(session, "")
-    cmd = [path, *subtitle_args(name, files), *position.tracking(name, stopped, start), target]
+    cmd = [path, *subtitle_args(name, files), *subtitle_look.arguments(name, path), *position.tracking(name, stopped, start), target]
     if name == "mpv":
         # YouTube needs a JavaScript runtime to offer every quality
         cmd += [f"--ytdl-raw-options-append=js-runtimes={r}" for r in list(video_download.js_runtimes())[:1]]

@@ -24,6 +24,7 @@ On first run, the script creates a virtual environment, installs dependencies, a
 | 5 | Convert PDF to dark | Create a dark-mode version of a PDF |
 | 6 | Make scans searchable | Search and copy the text of a scanned PDF |
 | 7 | Subtitles for your video | Arabic subtitles for a video file, or a folder of episodes, that you already have |
+| 8 | Subtitle look | Choose the size, letters and background once, for every video |
 | c | Continue | Go on with the last movie or episode, where you stopped it (shown once you have watched something) |
 | h | Watched | Everything you watched, to go on with any of it |
 | q | Quit | Exit |
@@ -179,6 +180,10 @@ The subtitles are saved next to the video as `name.ar.srt`, where players find t
 
 If the timing can't be checked, it says so. Subtitles stored as pictures (some Blu-ray and DVD copies) can't be translated.
 
+### 8) Subtitle look
+
+Choose **8) Subtitle look** and click the size, the letters and the background you like. The pictures are drawn by the real player, over a dark and a bright scene. From then on every video uses that look, in mpv, VLC and IINA. Choose 8 again to change it or to go back to the player's own look.
+
 ---
 
 ## Project structure
@@ -195,6 +200,7 @@ If the timing can't be checked, it says so. Subtitles stored as pictures (some B
 | **sources.py** | Finds where a title can be watched. |
 | **arabic_subs.py** | Title and episode lists, Arabic subtitles. |
 | **video_subtitles.py**, **sync.py** | Arabic subtitles for your own files, and fitting their timing. |
+| **choose_look.py**, **subtitle_look.py** | Choosing how subtitles look, and telling the players. |
 | **translate.py** | Offline English → Arabic subtitle translation. |
 | **players.py**, **player_shim.py** | Find players and start them with the subtitles. |
 | **video_download.py** | Video/playlist download (yt-dlp). |

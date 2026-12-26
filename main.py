@@ -26,6 +26,7 @@ TOOLS = {
     "5": ("Convert PDF to dark", "Click the look you want", "pdf_dark_mode.py"),
     "6": ("Make scans searchable", "Search and copy text in scanned PDFs", "searchable_pdf.py"),
     "7": ("Subtitles for your video", "Arabic, for a file you already have", "video_subtitles.py"),
+    "8": ("Subtitle look", "Size, letters and background, by clicking", "choose_look.py"),
 }
 PDF_TOOLS = ("4", "5", "6")
 VIDEO_TOOLS = ("7",)
