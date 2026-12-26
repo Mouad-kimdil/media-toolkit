@@ -53,6 +53,12 @@ def resolve(source: Source) -> tuple[str, dict]:
     return (url, info) if info else ("", {})
 
 
+def beside(video: str) -> list[str]:
+    """Arabic subtitles saved next to a video. They were made to fit it."""
+    base = os.path.splitext(video)[0]
+    return [path for ending in (".srt", ".ass", ".vtt") if os.path.isfile(path := f"{base}.ar{ending}")]
+
+
 def play(source: Source, subtitle_id: str, start: float = 0) -> tuple[float, float] | None:
     """
     Play in our own player with Arabic subtitles, from `start` seconds.
@@ -66,7 +72,8 @@ def play(source: Source, subtitle_id: str, start: float = 0) -> tuple[float, flo
     player = ensure_player(("mpv", "vlc") if source.kind == "file" else ("mpv",))
     if not player:
         return None
-    files = get_arabic(subtitle_id, captions_of(info) if info else Captions())
+    files = beside(target) if source.kind == "file" else []
+    files = files or get_arabic(subtitle_id, captions_of(info) if info else Captions())
     print(f"  {describe(files)}")
     name, path = player
     session = new_session()

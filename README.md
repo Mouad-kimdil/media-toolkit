@@ -23,6 +23,7 @@ On first run, the script creates a virtual environment, installs dependencies, a
 | 4 | Convert PDF to text | Extract all text to a `.txt` file |
 | 5 | Convert PDF to dark | Create a dark-mode version of a PDF |
 | 6 | Make scans searchable | Search and copy the text of a scanned PDF |
+| 7 | Subtitles for your video | Arabic subtitles for a video file, or a folder of episodes, that you already have |
 | c | Continue | Go on with the last movie or episode, where you stopped it (shown once you have watched something) |
 | h | Watched | Everything you watched, to go on with any of it |
 | q | Quit | Exit |
@@ -42,6 +43,7 @@ Now `toolkit` works in any terminal, and it can go straight to something:
 | `toolkit` | The menu |
 | `toolkit book.pdf` | Choose what to do with that PDF |
 | `toolkit ~/Books` | The same for a whole folder of PDFs |
+| `toolkit film.mkv` | Arabic subtitles for that video, then play it |
 | `toolkit "https://…"` | Download that video (keep the quotes; several links work too) |
 | `toolkit c` or `toolkit 2` | Go straight to an option of the menu |
 
@@ -164,6 +166,19 @@ Text stays sharp and searchable, photos keep their colours, and scanned pages lo
 
 The new `*_searchable.pdf` looks exactly like the original, with invisible text over the words in the pictures, so searching, selecting and copying work, also in Arabic.
 
+### 7) Subtitles for your video
+
+1. Choose **7) Subtitles for your video** and give a video, or a folder with episodes.
+2. Confirm which film or series it is. It is guessed from the file name (once per series for a folder).
+
+The subtitles are saved next to the video as `name.ar.srt`, where players find them by themselves. They come from the first of these that works:
+
+1. Arabic subtitles that are already in the video.
+2. Arabic subtitles made by people, **moved to fit your file**. Subtitles are often made for another release and are seconds off. The toolkit compares them with the English subtitles in your video, or with the sound, and leaves out those of another film.
+3. English subtitles (in the video or found online), translated on your computer.
+
+If the timing can't be checked, it says so. Subtitles stored as pictures (some Blu-ray and DVD copies) can't be translated.
+
 ---
 
 ## Project structure
@@ -179,6 +194,7 @@ The new `*_searchable.pdf` looks exactly like the original, with invisible text 
 | **watch.py**, **picker.py** | The steps and menus both share. |
 | **sources.py** | Finds where a title can be watched. |
 | **arabic_subs.py** | Title and episode lists, Arabic subtitles. |
+| **video_subtitles.py**, **sync.py** | Arabic subtitles for your own files, and fitting their timing. |
 | **translate.py** | Offline English → Arabic subtitle translation. |
 | **players.py**, **player_shim.py** | Find players and start them with the subtitles. |
 | **video_download.py** | Video/playlist download (yt-dlp). |

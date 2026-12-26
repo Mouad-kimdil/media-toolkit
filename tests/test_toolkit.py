@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import http.server
 import io
+import random
 import json
 import os
 import sys
@@ -37,9 +38,11 @@ import pymupdf
 import right_to_left
 import settings
 import sources
+import sync
 import translate
 import ui
 import video_download
+import video_subtitles
 import watch
 from arabic_subs import Episode, Title
 
@@ -610,6 +613,77 @@ class Searchable(Quiet):
             searchable_pdf.check(doc)
 
 
+class OwnVideo(Quiet):
+    def setUp(self):
+        super().setUp()
+        random.seed(4)
+        self.english = self.cues("What do you want, the car is there and it is yours")
+        self.patch(video_subtitles, "human_arabic", lambda subtitle_id: self.files)
+        self.patch(video_subtitles, "subtitle_links", lambda subtitle_id: {"ara": [], "eng": ["link"]})
+        self.patch(video_subtitles, "fetch_subtitle", lambda url, arabic: translate.to_srt(self.english))
+        self.patch(video_subtitles.translate, "ensure_ready", lambda: True)
+        self.patch(video_subtitles.translate, "translate_subtitle", lambda text: text.replace("What do you want", "ماذا تريد"))
+        self.own = self.patch(video_subtitles, "own_subtitles", mock.Mock(return_value=video_subtitles.Own()))
+        self.files = []
+
+    @staticmethod
+    def cues(text):
+        starts, t = [], 5.0
+        for _ in range(400):
+            t += random.uniform(2, 9)
+            starts.append(t)
+        return [(s, s + random.uniform(1, 2), text) for s in starts]
+
+    def save(self, name, cues):
+        self.files.append(os.path.join(self.dir, name))
+        with open(self.files[-1], "w") as f:
+            f.write(translate.to_srt([(a, b, "مرحبا") for a, b, _ in cues]))
+
+    def speech(self, cues, noise):
+        """The sound of someone saying these cues."""
+        signal = sync.cue_signal(cues, int(cues[-1][1] * sync.RATE) + 100)
+        return signal + np.random.default_rng(4).normal(0, noise, len(signal))
+
+    def check(self, text, about):
+        result = video_subtitles.make_arabic("film.mkv", "movie/tt1")
+        self.assertIn(about, result.about)
+        got = translate.parse_cues(result.text)
+        self.assertIn(text, got[200][2])
+        self.assertAlmostEqual(got[200][0], self.english[200][0], delta=0.25)
+
+    def test_arabic_is_moved_to_fit_the_english_in_the_video(self):
+        self.own.return_value = video_subtitles.Own(english=translate.to_srt(self.english))
+        self.save("other film", self.cues("x"))
+        self.save("late and slow", [(a * 25 / 23.976 + 12, b * 25 / 23.976 + 12, t) for a, b, t in self.english])
+        self.check("مرحبا", "moved")
+
+    def test_translates_when_no_arabic_belongs_to_the_video(self):
+        self.own.return_value = video_subtitles.Own(english=translate.to_srt(self.english))
+        self.save("other film", self.cues("x"))
+        self.check("ماذا تريد", "translated from the English ones in your video")
+
+    def test_fitted_to_the_sound(self):
+        self.patch(video_subtitles.sync, "speech_signal", lambda video: self.speech(self.english, 2))
+        self.save("early", [(a - 4, b - 4, t) for a, b, t in self.english])
+        self.check("مرحبا", "moved +4.0 s to fit")
+
+    def test_says_when_the_timing_is_unknown(self):
+        self.patch(video_subtitles.sync, "speech_signal", lambda video: self.speech(self.cues("x"), 2))
+        self.save("same", self.english)
+        self.check("مرحبا", "couldn't be checked")
+
+    def test_file_names(self):
+        for path, wanted in {
+            "Breaking.Bad.S02E03.720p.BluRay.x264-GRP.mkv": ("Breaking Bad", "", 2, 3),
+            "[SubsPlease] Sousou no Frieren - 05 (1080p) [ABCD1234].mkv": ("Sousou no Frieren", "", None, 5),
+            "/x/The Wire/Season 1/03.mkv": ("The Wire", "", 1, 3),
+            "1917.2019.1080p.mkv": ("1917", "2019", None, None),
+            "Blade Runner 2049 (2017).mkv": ("Blade Runner 2049", "2017", None, None),
+        }.items():
+            with self.subTest(path):
+                self.assertEqual(tuple(vars(video_subtitles.read_name(path)).values()), wanted)
+
+
 class Setup(Quiet):
     def missing(self, *lines):
         path = os.path.join(self.dir, "requirements.txt")
@@ -656,12 +730,15 @@ class Menu(Quiet):
     def test_given_after_the_command(self):
         self.patch(history, "FILE", os.path.join(self.dir, "none.json"))
         self.patch(os, "environ", {**os.environ, "TOOLKIT_FROM": self.dir})
-        for name in ("my book.pdf", "notes.doc"):
+        os.mkdir(os.path.join(self.dir, "show"))
+        for name in ("my book.pdf", "notes.doc", "show/01.mkv"):
             open(os.path.join(self.dir, name), "w").close()
         self.patch(builtins, "input", lambda text: "2")
         for given, wanted in (
             (["my book.pdf"], ("pdf_dark_mode.py", os.path.join(self.dir, "my book.pdf"))),
             (["."], ("pdf_dark_mode.py", self.dir)),
+            (["show"], ("video_subtitles.py", os.path.join(self.dir, "show"))),
+            (["show/01.mkv"], ("video_subtitles.py", os.path.join(self.dir, "show", "01.mkv"))),
             (["https://a.com/1", "www.b.com/2"], ("video_download.py", "https://a.com/1", "www.b.com/2")),
             (["2"], ("anime.py",)),
             (["notes.doc"], None), (["c"], None), (["missing.pdf"], None), (["a.pdf", "b.pdf"], None),

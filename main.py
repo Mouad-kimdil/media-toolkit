@@ -14,6 +14,7 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 import history
+from players import VIDEO_EXTENSIONS
 from ui import box, prompt, prompt_choice, typed_path
 
 TITLE = ("Media & PDF Toolkit", "Movies • Anime • Downloads • PDF tools")
@@ -24,8 +25,10 @@ TOOLS = {
     "4": ("Convert PDF to text", "Normal and scanned PDFs", "pdf_to_text.py"),
     "5": ("Convert PDF to dark", "Click the look you want", "pdf_dark_mode.py"),
     "6": ("Make scans searchable", "Search and copy text in scanned PDFs", "searchable_pdf.py"),
+    "7": ("Subtitles for your video", "Arabic, for a file you already have", "video_subtitles.py"),
 }
 PDF_TOOLS = ("4", "5", "6")
+VIDEO_TOOLS = ("7",)
 
 
 def run_python_script(script_name: str, *args: str) -> None:
@@ -80,8 +83,18 @@ def is_link(text: str) -> bool:
     return "://" in text or text.lower().startswith("www.")
 
 
+def tools_for(path: str) -> tuple[str, ...]:
+    """Keys of the tools that can do something with a file or folder."""
+    names = [path]
+    if os.path.isdir(path):
+        names = [name for _, _, files in os.walk(path) for name in files]
+    names = [name.lower() for name in names]
+    return (PDF_TOOLS * any(name.endswith(".pdf") for name in names)
+            + VIDEO_TOOLS * any(name.endswith(VIDEO_EXTENSIONS) for name in names))
+
+
 def open_directly(given: list[str]) -> None:
-    """What was typed after the command: links, a PDF, a folder of PDFs, or a key of the menu."""
+    """What was typed after the command: links, a file, a folder, or a key of the menu."""
     if all(map(is_link, given)):
         run_python_script("video_download.py", *given)
         return
@@ -91,15 +104,17 @@ def open_directly(given: list[str]) -> None:
     elif not os.path.exists(path):
         if not run_choice(given[0].lower()):
             print(f"  File not found: {path}")
-    elif os.path.isdir(path) or path.lower().endswith(".pdf"):
-        print(f"\n  {os.path.basename(path)}\n")
-        for i, key in enumerate(PDF_TOOLS, 1):
-            print(f"  {i}) {TOOLS[key][0]}")
-        choice = prompt_choice("What do you want to do? (q = quit)", [*map(str, range(1, len(PDF_TOOLS) + 1)), "q"], "q")
-        if choice != "q":
-            run_python_script(TOOLS[PDF_TOOLS[int(choice) - 1]][2], path)
+    elif not (keys := tools_for(path)):
+        print("  The toolkit can open PDFs, videos, folders of them, and links to videos.")
+    elif len(keys) == 1:
+        run_python_script(TOOLS[keys[0]][2], path)
     else:
-        print("  The toolkit can open PDFs, folders of PDFs and links to videos.")
+        print(f"\n  {os.path.basename(path)}\n")
+        for i, key in enumerate(keys, 1):
+            print(f"  {i}) {TOOLS[key][0]}")
+        choice = prompt_choice("What do you want to do? (q = quit)", [*map(str, range(1, len(keys) + 1)), "q"], "q")
+        if choice != "q":
+            run_python_script(TOOLS[keys[int(choice) - 1]][2], path)
 
 
 def main() -> None:
