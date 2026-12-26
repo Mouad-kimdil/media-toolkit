@@ -12,7 +12,7 @@ import sys
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
-from ui import ask_folder, box, prompt, prompt_choice, section
+from ui import ask_folder, box, prompt, prompt_choice, section, typed_path
 
 try:
     import yt_dlp
@@ -58,28 +58,26 @@ def get_download_path() -> str:
 
 # ─── Main menu: single vs playlist ───────────────────────────────────────────
 
+def get_playlist_limit() -> int | None:
+    """How many videos of a playlist to download. None = all."""
+    while answer := prompt("How many videos from playlist? (leave empty for all)"):
+        if answer.isdecimal() and int(answer) > 0:
+            return int(answer)
+        print("  Please enter a number like 10, or nothing for all of them.")
+    return None
+
+
 def get_download_mode() -> dict:
-    """Ask user what they want: single video or playlist (all or limit)."""
+    """Ask user what they want: single video, playlist (all or limit) or several links."""
     section("What do you want to download?")
     print("  1) Single video  — one URL")
     print("  2) Playlist      — entire playlist or first N videos")
+    print("  3) Several links — paste a list, they download one after the other")
     print()
-    choice = prompt("Enter 1 or 2", "1").strip() or "1"
+    choice = prompt_choice("Enter 1, 2 or 3", ["1", "2", "3"], "1")
     if choice == "2":
-        limit_raw = prompt(
-            "How many videos from playlist? (leave empty for all)",
-            ""
-        ).strip()
-        limit = None
-        if limit_raw:
-            try:
-                limit = int(limit_raw)
-                if limit < 1:
-                    limit = None
-            except ValueError:
-                pass
-        return {"mode": "playlist", "playlist_limit": limit}
-    return {"mode": "single"}
+        return {"mode": "playlist", "playlist_limit": get_playlist_limit()}
+    return {"mode": "several" if choice == "3" else "single"}
 
 
 # ─── URL ────────────────────────────────────────────────────────────────────
@@ -88,6 +86,29 @@ def get_url() -> str:
     """The link to download, or nothing to cancel."""
     section("Video or playlist URL")
     return normalize_url(prompt("Paste the link (YouTube, Vimeo, etc.; Enter = cancel)"))
+
+
+def links_in(text: str) -> list[str]:
+    """The links in a text, or in a text file if it is the path of one."""
+    path = typed_path(text)
+    if path.lower().endswith(".txt") and os.path.isfile(path):
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
+            text = f.read()
+    return [normalize_url(word) for word in re.split(r"[\s,]+", text) if "." in word]
+
+
+def get_urls() -> list[str]:
+    """Several links, without repeats. Nothing = cancel."""
+    section("Video links")
+    print("  Paste your links, one per line. A text file with links works too.")
+    print("  Press Enter on an empty line to start.")
+    urls: dict[str, None] = {}
+    while answer := prompt(f"Link {len(urls) + 1}"):
+        found = links_in(answer)
+        if not found:
+            print("  That's not a link.")
+        urls.update(dict.fromkeys(found))
+    return list(urls)
 
 
 # ─── Format: video (mp4) or audio (mp3) ──────────────────────────────────────
@@ -157,9 +178,9 @@ def choose_quality(formats: list[dict]) -> str:
     return options[int(choice) - 1]["format_id"]
 
 
-def choose_max_height() -> int | None:
-    """Highest resolution to download for a playlist. None = no limit."""
-    section("Choose quality (whole playlist)")
+def choose_max_height(what: str = "whole playlist") -> int | None:
+    """Highest resolution to download for many videos. None = no limit."""
+    section(f"Choose quality ({what})")
     print("  1) Best available (files can be very large)")
     print("  2) Up to 1080p")
     print("  3) Up to 720p")
@@ -227,6 +248,32 @@ def run_download(url: str, opts: dict) -> bool:
         return False
 
 
+def download_several(urls: list[str], download_path: str, fmt: str, max_height: int | None) -> None:
+    failed, titles = [], set()
+    for number, url in enumerate(urls, 1):
+        print(f"\n  [{number}/{len(urls)}] {url}")
+        info = get_video_info(url)
+        if not info:
+            failed.append((url, "see the error above"))
+            continue
+        if info.get("_type") == "playlist":
+            failed.append((url, "a playlist, choose 2) Playlist for it"))
+            continue
+        # two different videos can have the same title
+        name = "%(title)s [%(id)s].%(ext)s" if info.get("title") in titles else "%(title)s.%(ext)s"
+        titles.add(info.get("title"))
+        opts = {**build_playlist_opts(download_path, fmt, max_height=max_height),
+                "outtmpl": os.path.join(download_path, name), "noplaylist": True}
+        if not run_download(url, opts):
+            failed.append((url, "see the error above"))
+    print(f"\n  Downloaded {len(urls) - len(failed)} of {len(urls)}. Files saved to: {download_path}")
+    if failed:
+        print("  Not downloaded:")
+        for url, reason in failed:
+            print(f"    {url}  ({reason})")
+        print(UPDATE_TIP)
+
+
 def signal_handler(sig, frame):
     print("\n  Download stopped. Already saved files are kept.")
     sys.exit(0)
@@ -238,16 +285,27 @@ def main():
     signal.signal(signal.SIGINT, signal_handler)
 
     print()
-    print(box(("Video Downloader", "Single video or playlist • MP4 or MP3")))
+    print(box(("Video Downloader", "Videos, playlists or a list of links • MP4 or MP3")))
 
-    mode_info = get_download_mode()
-    url = get_url()
-    if not url:
+    urls = [url for text in sys.argv[1:] for url in links_in(text)]  # given after the command
+    if urls:
+        mode_info = {"mode": "several" if len(urls) > 1 else "single"}
+    else:
+        mode_info = get_download_mode()
+        urls = get_urls() if mode_info["mode"] == "several" else [u for u in [get_url()] if u]
+    if not urls:
         print("  Cancelled.")
         return
+    url = urls[0]
     fmt = get_format_choice()
-    max_height = choose_max_height() if mode_info["mode"] == "playlist" and fmt == "mp4" else None
+    max_height = None
+    if mode_info["mode"] != "single" and fmt == "mp4":
+        max_height = choose_max_height("whole playlist" if mode_info["mode"] == "playlist" else "all videos")
     download_path = get_download_path()
+    if mode_info["mode"] == "several":
+        section("Download")
+        download_several(urls, download_path, fmt, max_height)
+        return
 
     section("Download")
     print(f"  URL:    {url}")
