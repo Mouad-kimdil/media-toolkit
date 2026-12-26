@@ -14,7 +14,16 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-from ui import section, prompt, prompt_choice
+from ui import box, prompt
+
+TITLE = ("Media & PDF Toolkit", "Movies • Anime • Downloads • PDF tools")
+TOOLS = {
+    "1": ("Watch movies / series", "Search by name, stream or download", "movies.py"),
+    "2": ("Watch anime", "Search by name, stream or download", "anime.py"),
+    "3": ("Download videos", "YouTube, etc. (single or playlist)", "video_download.py"),
+    "4": ("Convert PDF to text", "Normal and scanned PDFs", "pdf_to_text.py"),
+    "5": ("Convert PDF to dark", "Click the look you want", "pdf_dark_mode.py"),
+}
 
 
 def run_python_script(script_name: str) -> None:
@@ -26,42 +35,25 @@ def run_python_script(script_name: str) -> None:
     subprocess.run([sys.executable, script], cwd=SCRIPT_DIR)
 
 
+def menu_text() -> str:
+    """The menu. All widths are calculated, so everything stays lined up when a text changes."""
+    names = max(len(name) for name, _, _ in TOOLS.values())
+    options = [f"{key}) {name:<{names}}   {about}" for key, (name, about, _) in TOOLS.items()]
+    return "\n".join([box(TITLE, max(map(len, options)) + 2), "", *(f"   {o}" for o in options), "", "   q) Quit"])
+
+
 def main_menu() -> bool:
-    """Show menu and run chosen tool. Returns True if user quit, False if they ran a tool."""
-    print()
-    print("  ╭─────────────────────────────────────────────────────╮")
-    print("  │           Media & PDF Toolkit                        │")
-    print("  │  Movies • Anime • Downloads • PDF tools              │")
-    print("  ╰─────────────────────────────────────────────────────╯")
-    section("What do you want to do?")
-    print("  1) Watch movies / series   — Search by name, stream or download")
-    print("  2) Watch anime            — Search by name, stream or download")
-    print("  3) Download videos        — YouTube, etc. (single or playlist)")
-    print("  4) Convert PDF to text    — Extract text from a PDF file")
-    print("  5) Convert PDF to dark    — Create a dark-mode version of a PDF")
-    print("  q) Quit")
-    print()
-    choice = prompt("Enter 1–5 or q", "q").strip().lower() or "q"
-    if choice == "q":
-        print("  Bye.")
-        return True
-    if choice == "1":
-        run_python_script("movies.py")
-        return False
-    if choice == "2":
-        run_python_script("anime.py")
-        return False
-    if choice == "3":
-        run_python_script("video_download.py")
-        return False
-    if choice == "4":
-        run_python_script("pdf_to_text.py")
-        return False
-    if choice == "5":
-        run_python_script("pdf_dark_mode.py")
-        return False
-    print("  Invalid choice.")
-    return main_menu()
+    """Show the menu and run the chosen tool. Returns True if the user quit."""
+    while True:
+        print(f"\n{menu_text()}\n")
+        choice = prompt(f" Choose 1–{len(TOOLS)} or q", "q").lower()
+        if choice == "q":
+            print("  Bye.")
+            return True
+        if choice in TOOLS:
+            run_python_script(TOOLS[choice][2])
+            return False
+        print("  That's not one of the options.")
 
 
 if __name__ == "__main__":
