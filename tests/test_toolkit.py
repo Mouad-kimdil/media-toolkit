@@ -1,0 +1,616 @@
+"""Offline tests. Run with:  venv/bin/python -m unittest discover tests"""
+
+import builtins
+import contextlib
+import hashlib
+import http.server
+import io
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import anime
+import arabic_subs
+import check_setup
+import downloads
+import main
+import numpy as np
+import pdf_dark_mode
+import pdf_to_text
+import picker
+import picture_menu
+import player_shim
+import players
+import pymupdf
+import right_to_left
+import settings
+import sources
+import translate
+import ui
+import video_download
+from arabic_subs import Episode, Title
+
+ARABIC_SRT = "1\n00:00:01,000 --> 00:00:02,000\nمرحبا\n"
+ENGLISH_SRT = "1\n00:00:05,000 --> 00:00:06,000\nHello\n"
+
+
+class Quiet(unittest.TestCase):
+    def setUp(self):
+        self.out = io.StringIO()
+        redirect = contextlib.redirect_stdout(self.out)
+        redirect.__enter__()
+        self.addCleanup(redirect.__exit__, None, None, None)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.dir = folder.name
+        arabic_subs._state.clear()  # and never touch the real cache
+        self.patch(arabic_subs, "CACHE_DIR", os.path.join(self.dir, "cache"))
+
+    def patch(self, target, name, *args, **kwargs):
+        patcher = mock.patch.object(target, name, *args, **kwargs)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+
+class SubtitleServer(Quiet):
+    """A real local server plays the subtitle index, so the actual HTTP handling is tested."""
+
+    def setUp(self):
+        super().setUp()
+        self.requests, self.status, self.languages = [], 200, ["ara", "eng"]
+        test = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                test.requests.append(self.path)
+                self.send_response(test.status)
+                if test.status == 429:
+                    self.send_header("Retry-After", "3563")
+                self.end_headers()
+                links = [{"lang": code, "url": f"https://files/{code}"} for code in test.languages]
+                self.wfile.write(json.dumps({"subtitles": links}).encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.patch(arabic_subs, "SUBTITLES", f"http://127.0.0.1:{server.server_port}")
+        files = {"https://files/ara": ARABIC_SRT, "https://files/eng": ENGLISH_SRT}
+        self.patch(arabic_subs, "fetch_subtitle", side_effect=lambda url, arabic: files.get(url))
+        self.patch(translate, "is_ready", return_value=True)
+        self.patch(translate, "translate_lines", side_effect=lambda lines: ["ترجمة" for _ in lines])
+
+    def names(self, *args, **kwargs):
+        return [os.path.basename(f) for f in arabic_subs.get_arabic(*args, **kwargs)]
+
+    def test_human_arabic_is_preferred_and_asked_once(self):
+        self.assertEqual(self.names("series/tt1:1:1"), ["arabic-1.ar.srt"])
+        arabic_subs._state.clear()  # a new run
+        self.assertEqual(self.names("series/tt1:1:1"), ["arabic-1.ar.srt"])
+        self.assertEqual(len(self.requests), 1)
+
+    def test_missing_arabic_is_translated(self):
+        self.languages = ["eng"]
+        files = arabic_subs.get_arabic("series/tt1:1:2")
+        self.assertEqual(os.path.basename(files[0]), "translated.ar.srt")
+        with open(files[0], encoding="utf-8") as f:
+            self.assertIn("ترجمة", f.read())
+        self.assertIn("translated", arabic_subs.describe(files))
+
+    def test_block_is_respected_and_explained(self):
+        self.status = 429
+        self.assertEqual(self.names("movie/tt1"), [])
+        self.assertEqual(self.names("movie/tt2"), [])
+        self.assertEqual(len(self.requests), 1)  # no retry, and nothing more after the block
+        self.assertIn("about 60 min", arabic_subs.describe([]))
+
+    def test_video_captions_work_while_blocked(self):
+        self.status = 429
+        captions = arabic_subs.Captions(english="https://files/eng")
+        self.assertEqual(self.names("movie/tt1", captions), ["translated.ar.srt"])
+
+
+class SubtitleFiles(Quiet):
+    def fetch(self, raw, arabic):
+        with mock.patch.object(arabic_subs, "_fetch", return_value=raw):
+            return arabic_subs.fetch_subtitle("https://x", arabic)
+
+    def test_wrong_files_are_rejected(self):
+        self.assertIsNone(self.fetch(b"<html>error</html>", True))
+        self.assertIsNone(self.fetch(ENGLISH_SRT.encode(), True))
+        self.assertIsNone(self.fetch(ARABIC_SRT.encode(), False))
+        self.assertEqual(self.fetch(ARABIC_SRT.encode("cp1256"), True), ARABIC_SRT)
+
+    def test_formats(self):
+        vtt = "WEBVTT\n\n00:01.000 --> 00:02.500 align:start\n<c>Hi</c> there\n\n00:03.000 --> 00:04.000\n[music]\n"
+        self.assertEqual(translate.parse_cues(vtt), [(1.0, 2.5, "Hi there")])
+        ass = "[Script Info]\nDialogue: 0,0:00:01.00,0:00:02.50,D,,0,0,0,,{\\i1}Well, hi\\Nyou\n" \
+              "Dialogue: 0,0:00:01.00,0:00:02.50,Sign,,0,0,0,,{\\pos(1,2)}SHOP\n"
+        self.assertEqual(translate.parse_cues(ass), [(1.0, 2.5, "Well, hi\nyou")])
+        self.assertEqual(translate.parse_cues(translate.to_srt([(3661.5, 3662.0, "a\nb")])), [(3661.5, 3662.0, "a\nb")])
+
+    def test_translation_keeps_timing_speakers_and_split_sentences(self):
+        srt = translate.to_srt([(1, 2, "I went to the"), (2.1, 3, "old house."), (5, 6, "– Who?\n– Me!")])
+        with mock.patch.object(translate, "translate_lines", side_effect=lambda lines: [s.upper() for s in lines]):
+            cues = translate.parse_cues(translate.translate_subtitle(srt).replace("- ", "-"))
+        self.assertEqual([c[:2] for c in cues], [(1, 2), (2.1, 3), (5, 6)])
+        self.assertEqual(" ".join(c[2] for c in cues[:2]), "I WENT TO THE OLD HOUSE.")
+        self.assertEqual(cues[2][2], "-WHO?\n-ME!")
+
+
+class Catalogue(Quiet):
+    def details(self, media, mapping, found=()):
+        title = arabic_subs._anime_title({"id": 1, "title": {"english": "Naruto"}, **media})
+        with mock.patch.object(arabic_subs, "fetch_json", return_value=mapping), \
+             mock.patch.object(arabic_subs, "_search_catalogue", return_value=list(found)):
+            arabic_subs.load_anime_details(title)
+        return title
+
+    def test_every_aired_episode_is_listed_with_its_real_season(self):
+        episodes = {"1": {"seasonNumber": 2, "episodeNumber": 1}, "2": {"seasonNumber": 0, "episodeNumber": 7},
+                    "3": {"seasonNumber": 2, "episodeNumber": 3, "airDate": "2999-01-01"}, "S1": {}}
+        title = self.details({"format": "TV", "episodes": 3}, {"mappings": {"imdb_id": "tt9"}, "episodes": episodes})
+        self.assertEqual([e.subtitle_id for e in title.episodes], ["series/tt9:2:1", "series/tt9:0:7"])
+
+    def test_episodes_are_listed_even_without_any_mapping(self):
+        title = self.details({"format": "TV", "episodes": None, "nextAiringEpisode": {"episode": 4}}, None)
+        self.assertEqual([(e.number, e.subtitle_id) for e in title.episodes], [(1, ""), (2, ""), (3, "")])
+
+    def test_missing_imdb_id_needs_an_exact_name(self):
+        near, exact = Title("Naruto Shippuden", "series", "tt1"), Title("NARUTO", "series", "tt2")
+        self.assertEqual(self.details({"format": "TV", "episodes": 1}, None, [near, exact]).imdb_id, "tt2")
+        self.assertEqual(self.details({"format": "TV", "episodes": 1}, None, [near]).imdb_id, "")
+
+    def test_exact_names_come_first(self):
+        found = {"movie": [Title("El Camino", "movie", "tt1")], "series": [Title("Breaking Bad", "series", "tt2")]}
+        with mock.patch.object(arabic_subs, "_search_catalogue", side_effect=lambda kind, q: found[kind]):
+            names = [t.name for t in arabic_subs.search_movies_and_series("breaking bad")]
+        self.assertEqual(names, ["Breaking Bad", "El Camino"])
+
+    def test_runtime_formats(self):
+        for text, minutes in (("148 min", 148), ("2h28min", 148), ("2h", 120), ("", 0)):
+            self.assertEqual(arabic_subs.parse_runtime(text), minutes)
+
+
+class Sources(Quiet):
+    def setUp(self):
+        super().setUp()
+        self.anime = Title("Naruto", "series", anilist={"id": 1}, runtime=23)
+        self.anime.rivals = picker.rival_names(self.anime, [self.anime, Title("Naruto: Shippuden", "series")])
+
+    def test_episode_numbers(self):
+        for text, expected in (
+            ("Show S02E05 1080p", (2, {5})), ("Show 2x05", (2, {5})), ("Show Season 3 Episode 12", (3, {12})),
+            ("NARUTO VF - EP05 - Recalés ?", (None, {5})), ("One-Punch Man #01 “x”", (None, {1})),
+            ("ناروتو الحلقة 7", (None, {7})), ("The 2nd Season Ep. 4", (2, {4})), ("Apollo 13", (None, set())),
+        ):
+            self.assertEqual(sources.episode_in(text), expected, text)
+
+    def test_anime_videos(self):
+        wanted = lambda text: sources.is_wanted(text, self.anime, Episode(5, season=1))
+        self.assertTrue(wanted("NARUTO VF - EP05 - Recalés ?"))
+        for text in ("NARUTO SHIPPUDEN - EP05 VF", "Naruto Episode 5 REACTION", "Naruto Episode 15", "Bleach Episode 5"):
+            self.assertFalse(wanted(text), text)
+
+    def test_series_need_the_right_season(self):
+        wanted = lambda text: sources.is_wanted(text, Title("Lost", "series"), Episode(5, season=2))
+        self.assertTrue(wanted("Lost S02E05"))
+        self.assertFalse(wanted("Lost S01E05"))
+        self.assertFalse(wanted("Lost episode 5"))
+        self.assertFalse(wanted("The Lostest S02E05"))
+
+    def test_length(self):
+        film = Title("Inception", "movie", runtime=148)
+        self.assertTrue(sources.length_fits(149, film, None))
+        self.assertFalse(sources.length_fits(134, film, None))
+
+    def test_files_on_this_computer(self):
+        folder = os.path.join(self.dir, "Movies", "Naruto")
+        os.makedirs(folder)
+        for name in ("Naruto - 05.mkv", "Naruto - 06.mkv", "Naruto - 05.txt"):
+            open(os.path.join(folder, name), "w").close()
+        self.patch(sources, "FOLDERS", (os.path.join(self.dir, "Movies"),))
+        found = sources.on_this_computer(self.anime, Episode(5))
+        self.assertEqual([os.path.basename(s.url) for s in found], ["Naruto - 05.mkv"])
+
+    def test_one_broken_source_does_not_hide_the_others(self):
+        self.patch(sources, "on_youtube", side_effect=RuntimeError("down"))
+        self.patch(sources, "on_internet_archive", return_value=[sources.Source("A", "play")])
+        self.assertEqual([s.label for s in sources.find_sources(self.anime, None, "MA", True)], ["A"])
+
+    def test_captions(self):
+        track = lambda url: [{"ext": "json3", "url": "no"}, {"ext": "vtt", "url": url}]
+        found = sources.captions_of({"subtitles": {"en-US": track("e")}, "automatic_captions": {"ar": track("a")}})
+        self.assertEqual((found.arabic, found.english, found.arabic_auto), ("", "e", "a"))
+
+
+class Folder(Quiet):
+    def test_relative_names_go_in_the_home_folder(self):
+        with mock.patch.dict(os.environ, {"HOME": self.dir}), mock.patch("builtins.input", return_value="Movies"):
+            self.assertEqual(ui.ask_folder("?"), os.path.join(self.dir, "Movies"))
+
+
+class Picking(Quiet):
+    def setUp(self):
+        super().setUp()
+        self.episodes = [Episode(n) for n in range(1, 6)]
+
+    def test_parse(self):
+        numbers = lambda raw: [e.number for e in picker.parse_episodes(raw, self.episodes)]
+        self.assertEqual(numbers("2"), [2])
+        self.assertEqual(numbers("2 - 4"), [2, 3, 4])
+        for bad in ("9", "x", "1-", "-1", "4-2"):
+            self.assertEqual(numbers(bad), [], bad)
+
+    def test_all_episodes_can_be_picked(self):
+        with mock.patch.object(picker, "prompt", side_effect=["1-5"]):
+            self.assertEqual(picker.pick_episodes(self.episodes, allow_range=True), self.episodes)
+
+    def test_gaps_become_separate_ani_cli_runs(self):
+        self.assertEqual(anime.episode_args([Episode(n) for n in (1, 2, 4, 6, 7)]), ["1-2", "4", "6-7"])
+
+    def test_safe_filename(self):
+        self.assertEqual(players.safe_filename("Your Name."), "Your Name")
+        self.assertEqual(players.safe_filename("Fate/Zero: ?"), "Fate-Zero- -")
+
+
+class Shim(Quiet):
+    def test_episode_is_read_from_the_window_title(self):
+        read = lambda title, by_episode: player_shim.current_episode(by_episode, [title, "url"])
+        self.assertEqual(read("--force-media-title=Show Episode 2", {"1": "a"}), "2")
+        self.assertEqual(read("--force-media-title=Show - S2 EP3", {"1:1": "a"}), "2:3")
+        self.assertIsNone(read("--other", {"1": "a"}))
+        self.assertIsNone(read("--force-media-title=Show Episode 2", {}))
+
+    def test_helpers(self):
+        self.assertEqual((player_shim.following("5"), player_shim.following("2:9")), ("6", "2:10"))
+        self.assertEqual(player_shim.english_from(["x", "--sub-file=https://a/b?c=d"]), "https://a/b?c=d")
+        self.assertEqual(player_shim.english_from(["--sub-file=/tmp/x"]), "")
+
+    def test_env_puts_a_plainly_named_player_first(self):
+        env = players.player_env(self.dir, ("vlc", "/Applications/VLC.app/Contents/MacOS/VLC"), "x")
+        first = env["PATH"].split(os.pathsep)[0]
+        self.assertTrue(os.access(os.path.join(first, "vlc"), os.X_OK))
+
+
+class VideoDownload(Quiet):
+    FORMATS = [
+        {"format_id": "sb0", "vcodec": "none", "acodec": "none"},
+        {"format_id": "160", "vcodec": "avc1", "acodec": "none", "height": 144},
+        {"format_id": "18", "vcodec": "avc1", "acodec": "mp4a", "height": 360},
+        {"format_id": "136", "vcodec": "avc1", "acodec": "none", "height": 1080},
+        {"format_id": "137", "vcodec": "avc1", "acodec": "none", "height": 1080},
+    ]
+
+    def test_default_quality_is_the_best(self):
+        with mock.patch("builtins.input", return_value=""):
+            self.assertEqual(video_download.choose_quality(self.FORMATS), "137")
+
+    def test_sound_is_added_only_when_missing(self):
+        build = lambda i: video_download.build_single_video_opts({"formats": self.FORMATS}, "/d", "mp4", i)["format"]
+        self.assertEqual(build("18"), "18")
+        self.assertTrue(build("137").startswith("137+bestaudio"))
+
+    def test_failure_is_reported(self):
+        opts = {"quiet": True, "no_warnings": True, "ignoreerrors": True, "retries": 0, "extractor_retries": 0}
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertFalse(video_download.run_download("http://127.0.0.1:9/none.mp4", opts))
+
+
+class DarkMode(Quiet):
+    GRAY = pdf_dark_mode.STYLES["1"]
+
+    def convert(self, doc, style=GRAY):
+        source, result = os.path.join(self.dir, "in.pdf"), os.path.join(self.dir, "out.pdf")
+        doc.save(source)
+        self.assertTrue(pdf_dark_mode.convert_pdf_to_dark_mode(source, result, style), self.out.getvalue())
+        return pymupdf.open(result)
+
+    @staticmethod
+    def pixels(page):
+        pix = page.get_pixmap(alpha=False)
+        return np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, 3).astype(int)
+
+    @staticmethod
+    def picture(array):
+        array = np.ascontiguousarray(np.clip(array, 0, 255).astype(np.uint8))
+        return pymupdf.Pixmap(pymupdf.csRGB, array.shape[1], array.shape[0], array.tobytes(), False)
+
+    def light_photo(self):
+        """Mostly bright, like a snowy scene, but with no flat paper colour."""
+        shade = np.linspace(110, 250, 100)[:, None, None] + np.linspace(-20, 20, 100)[None, :, None]
+        return self.picture(np.broadcast_to(shade + [10, 0, -10], (100, 100, 3)))
+
+    def assertColour(self, pixel, colour, delta=3):
+        for got, wanted in zip(pixel, colour):
+            self.assertAlmostEqual(got, wanted, delta=delta, msg=f"{pixel} is not {colour}")
+
+    def test_every_style_maps_paper_and_ink(self):
+        for style in pdf_dark_mode.STYLES.values():
+            doc = pymupdf.open()
+            page = doc.new_page(width=200, height=200)
+            page.draw_rect((50, 50, 150, 150), color=None, fill=(0, 0, 0))
+            shown = self.pixels(self.convert(doc, style)[0])
+            self.assertColour(shown[10, 10], [255 * c for c in style.background])
+            self.assertColour(shown[100, 100], [255 * c for c in style.text])
+
+    def test_photos_keep_their_colours_at_every_rotation(self):
+        for rotation in (0, 90, 180, 270):
+            doc = pymupdf.open()
+            page = doc.new_page(width=300, height=200)
+            page.insert_text((20, 30), "Some text")
+            page.insert_image((150, 50, 250, 150), pixmap=self.light_photo())
+            page.set_cropbox(pymupdf.Rect(10, 10, 290, 190))
+            page.set_rotation(rotation)
+            before = self.pixels(page)
+            result = self.convert(doc)
+            after = self.pixels(result[0])
+            photo = pymupdf.Rect(145, 45, 235, 135) * page.rotation_matrix  # a little inside its edges
+            x0, y0, x1, y1 = map(int, photo.normalize())
+            self.assertLess(abs(after - before)[y0:y1, x0:x1].max(), 4, f"rotation {rotation}")
+            self.assertColour(after[3, 3], (30, 30, 30))
+            self.assertIn("Some text", result[0].get_text())
+
+    def test_diagrams_turn_dark(self):
+        drawing = np.full((100, 100, 3), 255)
+        drawing[20:80, 48:52] = 0
+        doc = pymupdf.open()
+        doc.new_page(width=300, height=200).insert_image((100, 50, 200, 150), pixmap=self.picture(drawing))
+        self.assertColour(self.pixels(self.convert(doc)[0])[60, 110], (30, 30, 30))
+
+    def test_scanned_page_loses_its_paper_colour(self):
+        scan = np.full((400, 300, 3), (232, 220, 192))
+        scan[100:300:20, 60:240] = (70, 60, 50)
+        doc = pymupdf.open()
+        doc.new_page(width=300, height=400).insert_image((0, 0, 300, 400), pixmap=self.picture(scan))
+        shown = self.pixels(self.convert(doc)[0])
+        self.assertColour(shown[50, 50], (30, 30, 30), 6)
+        self.assertGreater(shown[120, 150].min(), 190)  # faded ink becomes bright text
+
+    def test_dark_pages_stay_as_they_are(self):
+        doc = pymupdf.open()
+        page = doc.new_page(width=200, height=200)
+        page.draw_rect(page.rect, color=None, fill=(0.1, 0.1, 0.2))
+        self.assertColour(self.pixels(self.convert(doc)[0])[100, 100], (26, 26, 51))
+
+    def test_previews(self):
+        doc = pymupdf.open()
+        doc.new_page().insert_text((50, 50), "Hello")
+        doc.save(os.path.join(self.dir, "in.pdf"))
+        pictures = pdf_dark_mode.make_previews(os.path.join(self.dir, "in.pdf"))
+        self.assertEqual([p.key for p in pictures], list(pdf_dark_mode.STYLES))
+        self.assertTrue(all(p.png.startswith(b"\x89PNG") for p in pictures))
+
+
+class RightToLeft(Quiet):
+    @staticmethod
+    def page(*lines):
+        """A page whose letters are given from left to right, 10 points each. "|" joins letters in one shape."""
+        blocks = []
+        for row, shapes in enumerate(lines):
+            chars = []
+            for i, shape in enumerate(shapes):
+                first, *others = shape.split("|")
+                chars += [{"c": c, "bbox": (i * 10 + 10, row * 20, i * 10 + 10, row * 20 + 12)} for c in reversed(others)]
+                chars.append({"c": first, "bbox": (i * 10, row * 20, i * 10 + 10, row * 20 + 12)})
+            line = {"spans": [{"size": 12, "chars": chars}], "bbox": (0, row * 20, len(shapes) * 10, row * 20 + 12), "dir": (1, 0)}
+            blocks.append({"lines": [line]})
+        return mock.Mock(get_text=lambda *a, **k: {"blocks": blocks})
+
+    def read(self, *lines):
+        return right_to_left.read_page(self.page(*lines)).rstrip("\n").split("\n")
+
+    def test_reading_order(self):
+        self.assertEqual(self.read("ملاس"), ["سالم"])
+        self.assertEqual(self.read("5.52 رعسلا"), ["السعر 5.52"])  # numbers go from left to right
+        self.assertEqual(self.read("ةعئار Clean Code باتك"), ["كتاب Clean Code رائعة"])
+        self.assertEqual(self.read("one word: مالس in it"), ["one word: سلام in it"])
+
+    def test_brackets_stored_either_way(self):
+        self.assertEqual(self.read("(حيضوت) نوثياب"), ["بايثون (توضيح)"])
+        self.assertEqual(self.read(")حيضوت( نوثياب"), ["بايثون (توضيح)"])
+
+    def test_letters_that_share_a_shape(self):
+        self.assertEqual(self.read(["م", "ل|ا", "س"]), ["سلام"])
+        self.assertEqual(self.read(["م", "ا|ل", "س"]), ["سلام"])  # stored the other way round
+        self.assertEqual(self.read(["م", "\ufefb", "س"]), ["سلام"])
+        self.assertEqual(self.read([".", "ل|ل|ه", "ا"]), ["الله."])
+
+    def test_accents_and_shapes_stored_from_right_to_left(self):
+        """As InDesign does it: accents after their letter, but extra letters before their shape."""
+        def line(*letters):  # (letter, left edge, width)
+            chars = [{"c": c, "bbox": (x, 0, x + width, 12)} for c, x, width in letters]
+            return {"spans": [{"size": 12, "chars": chars}], "bbox": (0, 0, 60, 12), "dir": (1, 0)}
+        accents = line(("ي", 50, 10), ("\u064f", 50, 0), ("و", 40, 10), ("ل", 30, 10), ("\u064e", 31, 0), ("د", 20, 11))
+        shapes = line(("س", 50, 10), ("ا", 50, 0), ("ل", 40, 10), ("م", 30, 10))
+        both = line(("ك", 50, 10), ("ل", 40, 10), ("ا", 40, 0), ("م", 30, 10), ("ت", 20, 10), ("\u064f", 20, 0))
+        page = mock.Mock(get_text=lambda *a, **k: {"blocks": [{"lines": [x]} for x in (accents, shapes, shapes, both)]})
+        self.assertEqual(right_to_left.read_page(page).split("\n")[:4], ["يُولَد", "سلام", "سلام", "كلماتُ"])
+
+    def test_letters_are_searchable(self):
+        self.assertEqual(self.read("\ufe8f\ufe8e\ufe98\ufedb"), ["كتاب"])
+        self.assertEqual(self.read("باـــتك"), ["كتاب"])
+
+
+class PdfToText(Quiet):
+    def pdf(self, name="book.pdf", text="Hello world, this is a page of text.", **options):
+        path = os.path.join(self.dir, name)
+        with pymupdf.open() as doc:
+            page = doc.new_page()
+            if text:
+                page.insert_text((50, 50), text)
+            else:
+                page.insert_image(page.rect, pixmap=pymupdf.Pixmap(pymupdf.csGRAY, 60, 80, b"\xf0" * 4800, False))
+            doc.save(path, **options)
+        return path
+
+    def run_with(self, *answers):
+        self.patch(builtins, "input", mock.Mock(side_effect=[*answers, EOFError]))
+        pdf_to_text.main()
+        return self.out.getvalue()
+
+    def saved(self, name="book.txt"):
+        with open(os.path.join(self.dir, name), encoding="utf-8") as f:
+            return f.read()
+
+    def test_existing_file_is_kept(self):
+        path = self.pdf()
+        notes = os.path.join(self.dir, "book.txt")
+        with open(notes, "w") as f:
+            f.write("my notes")
+        self.run_with(path, "")
+        self.assertEqual(self.saved(), "my notes")
+        self.assertIn("Hello world", self.saved("book (2).txt"))
+        self.run_with(path, notes, "n", os.path.join(self.dir, "other"))
+        self.assertEqual(self.saved(), "my notes")
+        self.assertIn("Hello world", self.saved("other.txt"))
+
+    def test_locked_pdf_asks_for_the_password(self):
+        path = self.pdf(encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="a", owner_pw="b")
+        self.assertIn("not the right password", self.run_with(path, "wrong", "a", ""))
+        self.assertIn("Hello world", self.saved())
+
+    def test_path_dragged_into_the_terminal(self):
+        self.run_with(self.pdf("my book.pdf").replace(" ", "\\ "), "")
+        self.assertIn("Hello world", self.saved("my book.txt"))
+
+    def test_scanned_pages_are_recognised(self):
+        self.patch(pdf_to_text.scans, "ask_language", lambda count, total: ("eng",))
+        self.patch(pdf_to_text.scans, "prepare", lambda languages: True)
+        self.patch(pdf_to_text.scans, "_read_picture", lambda png, languages: "Words from the picture")
+        self.run_with(self.pdf(text=""), "")
+        self.assertEqual(self.saved(), "Words from the picture\n")
+
+    def test_enter_skips_a_few_illustrations_but_reads_a_scanned_book(self):
+        self.patch(pdf_to_text.scans.settings, "FILE", os.path.join(self.dir, "settings.json"))
+        self.patch(builtins, "input", lambda text: "")
+        self.assertEqual(pdf_to_text.scans.ask_language(3, 70), ())
+        self.assertEqual(pdf_to_text.scans.ask_language(70, 70), ("eng",))
+
+    def test_nothing_is_saved_without_text(self):
+        self.patch(pdf_to_text.scans, "ask_language", lambda count, total: ())
+        self.assertIn("nothing was saved", self.run_with(self.pdf(text=""), ""))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "book.txt")))
+
+    def test_words_cut_at_the_line_end(self):
+        join = pdf_to_text.join_split_words
+        self.assertEqual(join("region propos-\nals which are"), "region proposals\nwhich are")
+        self.assertEqual(join("a real-time car, real-\ntime too"), "a real-time car, real-time\ntoo")
+        self.assertEqual(join("state-of-\nthe-art work"), "state-of-the-art\nwork")
+        self.assertEqual(join("pages 12-\n15 and Jean-\nPaul"), "pages 12-\n15 and Jean-\nPaul")
+
+
+class Setup(Quiet):
+    def missing(self, *lines):
+        path = os.path.join(self.dir, "requirements.txt")
+        with open(path, "w") as f:
+            f.write("\n".join(lines))
+        return check_setup.missing(path)
+
+    def test_everything_needed_is_here(self):
+        self.assertEqual(check_setup.missing(), [])
+
+    def test_only_missing_or_old_packages_are_reported(self):
+        self.assertEqual(self.missing("# note", "--only-binary PyMuPDF", "numpy>=1.26", "PyMuPDF<2"), [])
+        self.assertEqual(self.missing("numpy>=999", "no-such-package", "yt-dlp"), ["numpy", "no-such-package"])
+
+    def test_packages_behind_an_extra_count(self):
+        self.patch(check_setup.metadata, "requires", lambda name: ["no-such-package; extra == 'default'", "other-missing"])
+        self.assertEqual(self.missing("yt-dlp[default]"), ["yt-dlp"])
+        self.assertEqual(self.missing("yt-dlp"), [])
+
+
+class Menu(Quiet):
+    def test_everything_is_lined_up(self):
+        lines = main.menu_text().split("\n")
+        self.assertEqual({len(line) for line in lines[:4]}, {len(lines[0])})
+        options = [line for line in lines if line[3:4].isdigit()]
+        self.assertEqual(len(options), len(main.TOOLS))
+        self.assertEqual(len({line.index(about) for line, (_, about, _) in zip(options, main.TOOLS.values())}), 1)
+
+    def test_downloader_can_be_cancelled(self):
+        self.patch(builtins, "input", mock.Mock(side_effect=["1", EOFError]))
+        self.patch(video_download.signal, "signal", mock.Mock())
+        video_download.main()
+        self.assertIn("Cancelled", self.out.getvalue())
+
+    def test_choices(self):
+        self.patch(main, "run_python_script", mock.Mock())
+        self.patch(builtins, "input", mock.Mock(side_effect=["9", "4", "q"]))
+        self.assertFalse(main.main_menu())
+        main.run_python_script.assert_called_once_with("pdf_to_text.py")
+        self.assertTrue(main.main_menu())
+
+
+class Settings(Quiet):
+    def test_saving_one_keeps_the_others(self):
+        self.patch(settings, "FILE", os.path.join(self.dir, "new", "settings.json"))
+        settings.put("dark_style", "2")
+        settings.put("country", "MA")
+        self.assertEqual((settings.get("dark_style"), settings.get("country"), settings.get("other", "x")), ("2", "MA", "x"))
+
+
+class Download(Quiet):
+    def test_damaged_file_is_refused(self):
+        source, target = os.path.join(self.dir, "a"), os.path.join(self.dir, "new", "b")
+        with open(source, "wb") as f:
+            f.write(b"data")
+        with self.assertRaises(ValueError):
+            downloads.download("file://" + source, target, "0" * 64, "Downloading")
+        self.assertEqual(os.listdir(os.path.dirname(target)), [])
+        downloads.download("file://" + source, target, hashlib.sha256(b"data").hexdigest(), "Downloading")
+        self.assertEqual(os.listdir(os.path.dirname(target)), ["b"])
+
+
+class PictureMenu(Quiet):
+    PICTURES = [picture_menu.Picture(k, n, "", b"\x89PNG" + k.encode()) for k, n in (("1", "Gray"), ("2", "Warm"))]
+
+    def choose(self, on_open=lambda url: None, typed="", last=""):
+        """Run the menu with a fake browser, and a terminal where `typed` is already entered."""
+        terminal, keyboard = os.openpty()
+        os.write(terminal, typed.encode())
+        stdin = os.fdopen(keyboard)
+        self.addCleanup(os.close, terminal)
+        self.addCleanup(stdin.close)
+        self.patch(sys, "stdin", stdin)
+        self.patch(picture_menu, "_open_browser", lambda url: on_open(url) or True)
+        return picture_menu.choose("Pick <one>", "book & co.pdf", self.PICTURES, last)
+
+    def test_click(self):
+        seen = {}
+
+        def browser(url):
+            get = lambda address, data=None: urllib.request.urlopen(address, data, timeout=5).read()
+            seen["page"], seen["picture"] = get(url).decode(), get(url + "2.png")
+            for wrong in (url.rsplit("/", 2)[0] + "/guess/2", url + "9"):
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    get(wrong, b"")
+                error.exception.close()
+            seen["done"] = get(url + "2", b"").decode()
+
+        self.assertEqual(self.choose(browser), "2")
+        self.assertIn("Pick &lt;one&gt;", seen["page"])
+        self.assertIn("book &amp; co.pdf", seen["page"])
+        self.assertEqual(seen["picture"], b"\x89PNG2")
+        self.assertIn("Warm it is", seen["done"])
+        self.assertNotIn("last used", seen["page"])  # nothing was used before
+
+    def test_typing_works_too(self):
+        self.assertEqual(self.choose(typed="7\n2\n"), "2")
+        self.assertEqual(self.choose(typed="\n"), "1")
+        self.assertEqual(self.choose(typed="\n", last="2"), "2")
+
+
+if __name__ == "__main__":
+    unittest.main()
