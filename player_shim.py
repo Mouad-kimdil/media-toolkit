@@ -1,0 +1,76 @@
+"""
+Starts the real video player with Arabic subtitles added.
+
+ani-cli and mov-cli run this in place of the player (see players.player_env):
+    player_shim.py <player.json> <arguments meant for the player...>
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+
+from arabic_subs import Captions, get_arabic
+
+PREPARE = "--prepare"
+
+
+def current_episode(by_episode: dict, args: list[str]) -> str | None:
+    """Key of the episode about to play, read from the window title. None = not mentioned."""
+    text = " ".join(args)
+    season_episode = re.search(r"\bS(\d+) EP(\d+)\b", text)  # mov-cli
+    episode = re.search(r"Episode (\d+)(?![\d.])", text)     # ani-cli
+    if by_episode and season_episode:
+        return ":".join(season_episode.groups())
+    if by_episode and episode:
+        return episode.group(1)
+    return None
+
+
+def following(key: str) -> str:
+    """'5' → '6' and '1:5' → '1:6'."""
+    *season, number = key.split(":")
+    return ":".join([*season, str(int(number) + 1)])
+
+
+def english_from(args: list[str]) -> str:
+    """The English subtitle link that ani-cli passes along with some streams."""
+    return next((a.split("=", 1)[1] for a in args if re.match(r"--(mpv-)?sub-file=https://", a)), "")
+
+
+def subtitle_args(player: str, files: list[str]) -> list[str]:
+    if not files:
+        return []
+    if player == "vlc":  # accepts a single subtitle file
+        return [f"--sub-file={files[0]}", "--sub-language=ar"]
+    prefix = "--mpv-" if player == "iina" else "--"
+    return [f"{prefix}sub-file={f}" for f in files] + [f"{prefix}slang=ar,ara"]
+
+
+def main() -> None:
+    if sys.argv[1] == PREPARE:
+        get_arabic(sys.argv[2], ask=False)
+        return
+    with open(sys.argv[1], encoding="utf-8") as f:
+        config = json.load(f)
+    args = sys.argv[2:]
+    files = []
+    try:
+        by_episode = config["by_episode"]
+        key = current_episode(by_episode, args)
+        subtitle_id = config["chosen"] if key is None else by_episode.get(key, "")
+        files = get_arabic(subtitle_id, Captions(english=english_from(args)), ask=False)
+        upcoming = by_episode.get(following(key), "") if key else ""
+        if upcoming:  # so that "next" starts without waiting for a translation
+            subprocess.Popen([sys.executable, os.path.abspath(__file__), PREPARE, upcoming], start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as e:  # never let a subtitle problem stop playback
+        print(f"Arabic subtitles skipped: {e}", file=sys.stderr)
+    # exec, so that whoever started us controls the real player process.
+    # Ours go first: mpv shows the first subtitle file, and ani-cli may add an English one.
+    os.execv(config["path"], [config["path"], *subtitle_args(config["player"], files), *args])
+
+
+if __name__ == "__main__":
+    main()
