@@ -28,6 +28,14 @@ import translate
 CINEMETA = "https://v3-cinemeta.strem.io"
 SUBTITLES = "https://opensubtitles-v3.strem.io/subtitles"
 ANILIST = "https://graphql.anilist.co"
+JUSTWATCH = "https://apis.justwatch.com/graphql"
+JUSTWATCH_SEARCH = """
+query($name: String!) {
+  popularTitles(country: US, first: 8, filter: {searchQuery: $name}) {
+    edges { node { objectType content(country: US, language: "en") { title originalReleaseYear externalIds { imdbId } } } }
+  }
+}
+"""
 ANIZIP = "https://api.ani.zip/mappings"
 
 MAX_TITLES = 20
@@ -77,8 +85,21 @@ class Title:
 
 # ─── HTTP ────────────────────────────────────────────────────────────────────
 
+_wants_a_pause: dict[str, float] = {}  # sites that answered "too many requests", and until when they are left alone
+
+
+def _site(url: str) -> str:
+    return urllib.parse.urlsplit(url).netloc
+
+
+def refused(url: str) -> bool:
+    return _wants_a_pause.get(_site(url), 0) > time.time()
+
+
 def _fetch(url: str, payload: dict | None = None, timeout: int = 12) -> bytes | None:
     """Return the response body, or None if the service can't be reached (tried twice)."""
+    if refused(url):
+        return None
     headers = {"User-Agent": "Mozilla/5.0", "Accept": "*/*"}
     body = None
     if payload is not None:
@@ -90,9 +111,11 @@ def _fetch(url: str, payload: dict | None = None, timeout: int = 12) -> bytes | 
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.read(MAX_BYTES)
         except urllib.error.HTTPError as e:
+            wait = e.headers.get("Retry-After") or "" if e.headers else ""
             if e.code == 429 and url.startswith(SUBTITLES):
-                wait = e.headers.get("Retry-After") or ""
                 _load_state()["limited_until"] = time.time() + (int(wait) if wait.isdigit() else 600)
+            elif e.code == 429:
+                _wants_a_pause[_site(url)] = time.time() + (int(wait) if wait.isdigit() else 120)
             if e.code < 500:
                 return None
         except (OSError, ValueError):
@@ -166,6 +189,11 @@ def _save_state() -> None:
         pass
 
 
+def subtitles_paused() -> bool:
+    """The subtitle service asked us to wait, for its index or its files."""
+    return minutes_blocked() > 0 or any(until > time.time() and "youtube" not in site for site, until in _wants_a_pause.items())
+
+
 def minutes_blocked() -> int:
     """Minutes until the subtitle index accepts requests from us again. 0 = not blocked."""
     return max(0, math.ceil((_load_state()["limited_until"] - time.time()) / 60))
@@ -223,7 +251,7 @@ class Captions:
     arabic_auto: str = ""  # link, generated
 
 
-def _write(folder: str, name: str, text: str) -> str:
+def write_subtitle(folder: str, name: str, text: str) -> str:
     os.makedirs(folder, exist_ok=True)
     ext = "ass" if "[Script Info]" in text else "vtt" if text.startswith("WEBVTT") else "srt"
     path = os.path.join(folder, f"{name}.ar.{ext}")
@@ -232,7 +260,7 @@ def _write(folder: str, name: str, text: str) -> str:
     return path
 
 
-def _folder(key: str) -> str:
+def saved_folder(key: str) -> str:
     return os.path.join(CACHE_DIR, "subtitles", re.sub(r"[^\w-]+", "-", key)[:80])
 
 
@@ -244,19 +272,50 @@ def _saved(folder: str, prefix: str) -> list[str]:
 
 def human_arabic(subtitle_id: str, limit: int = 3) -> list[str]:
     """Arabic subtitles made by people, from the index. Kept on disk."""
-    folder = _folder(subtitle_id)
+    folder = saved_folder(subtitle_id)
     ready = _saved(folder, "arabic-")
     if ready:
         return ready[:limit]
     # A few extra candidates, because some uploads are empty or mislabelled.
     urls = (subtitle_links(subtitle_id) or {}).get("ara", [])[:limit + 3]
     texts = [t for t in parallel(lambda u: fetch_subtitle(u, arabic=True), urls) if t]
-    return [_write(folder, f"arabic-{i}", t) for i, t in enumerate(list(dict.fromkeys(texts))[:limit], 1)]
+    return [write_subtitle(folder, f"arabic-{i}", t) for i, t in enumerate(list(dict.fromkeys(texts))[:limit], 1)]
+
+
+def spoken_minutes(subtitle_id: str) -> list[float]:
+    """
+    When the last line of a movie or episode is said, in minutes, in the Arabic subtitles and an English one. The real
+    video ends soon after it, but a reaction, a recap or another show with the same name doesn't. Kept on disk.
+    """
+    if not subtitle_id:
+        return []
+    file = os.path.join(saved_folder(subtitle_id), "minutes.json")
+    try:
+        with open(file, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        pass
+    texts = [fetch_subtitle(path, arabic=True) for path in human_arabic(subtitle_id)]
+    english = (subtitle_links(subtitle_id) or {}).get("eng", [])[:2]
+    texts.append(next((t for t in (fetch_subtitle(url, arabic=False) for url in english) if t), None))
+    minutes = sorted({round(_last_line(translate.parse_cues(text)) / 60, 1) for text in texts if text} - {0})
+    if minutes:
+        os.makedirs(os.path.dirname(file), exist_ok=True)
+        with open(file, "w", encoding="utf-8") as f:
+            json.dump(minutes, f)
+    return minutes
+
+
+def _last_line(cues: list[translate.Cue]) -> float:
+    """Some subtitles have an advert long after the end, which doesn't count."""
+    while len(cues) > 1 and cues[-1][0] - cues[-2][1] > 240:
+        cues = cues[:-1]
+    return cues[-1][1] if cues else 0
 
 
 def translated_arabic(key: str, english_urls: list[str], ask: bool) -> list[str]:
     """Arabic translated on this computer from the first usable English subtitle. Kept on disk."""
-    folder = _folder(key)
+    folder = saved_folder(key)
     ready = _saved(folder, "translated")
     if ready or not english_urls:
         return ready
@@ -266,7 +325,7 @@ def translated_arabic(key: str, english_urls: list[str], ask: bool) -> list[str]
     if ask:
         print("  Translating the English subtitles into Arabic…")
     text = translate.translate_subtitle(english)
-    return [_write(folder, "translated", text)] if text else []
+    return [write_subtitle(folder, "translated", text)] if text else []
 
 
 def get_arabic(subtitle_id: str, captions: Captions | None = None, ask: bool = True) -> list[str]:
@@ -277,32 +336,56 @@ def get_arabic(subtitle_id: str, captions: Captions | None = None, ask: bool = T
     captions = captions or Captions()
     files = []
     if captions.arabic:
-        text = fetch_subtitle(captions.arabic, arabic=True)
-        files += [_write(_folder("video-" + _digest(captions.arabic)), "arabic-own", text)] if text else []
+        files += _from_the_video(captions.arabic, "arabic-own")
+        if not files and ask:
+            explain_refusal(captions.arabic)
     if subtitle_id:
         files += human_arabic(subtitle_id)
     if not files and captions.english:
-        files = translated_arabic("video-" + _digest(captions.english), [captions.english], ask)
+        files = translated_arabic("video-" + digest(captions.english), [captions.english], ask)
     if not files and subtitle_id:
         files = translated_arabic(subtitle_id, (subtitle_links(subtitle_id) or {}).get("eng", []), ask)
     if not files and captions.arabic_auto:
-        text = fetch_subtitle(captions.arabic_auto, arabic=True)
-        files = [_write(_folder("video-" + _digest(captions.arabic_auto)), "generated", text)] if text else []
+        files = _from_the_video(captions.arabic_auto, "generated")
+    if not files and ask and not captions.arabic:
+        explain_refusal(captions.english or captions.arabic_auto, "")
     return files
 
 
-def _digest(url: str) -> str:
+def _from_the_video(url: str, name: str) -> list[str]:
+    """Arabic subtitles that a video site has for this very video. Kept on disk."""
+    folder = saved_folder("video-" + digest(url))
+    ready = _saved(folder, name)
+    if ready:
+        return ready[:1]
+    text = fetch_subtitle(url, arabic=True)
+    return [write_subtitle(folder, name, text)] if text else []
+
+
+def explain_refusal(url: str, language: str = "Arabic ") -> None:
+    if refused(url):
+        print(f"  This video has its own {language}subtitles, but the site refuses to give them right now (too many requests).")
+
+
+def digest(url: str) -> str:
+    """A short name for a link. YouTube's subtitle links are different every time, except for these pieces."""
+    link = urllib.parse.urlsplit(url)
+    if link.path.endswith("/timedtext"):
+        pieces = dict(urllib.parse.parse_qsl(link.query))
+        url = " ".join(pieces.get(k, "") for k in ("v", "lang", "name", "kind", "tlang"))
     return hashlib.sha256(url.split("&expire=")[0].encode()).hexdigest()[:16]
 
 
 def joined_subtitle(urls: list[str], lengths: list[float], arabic: bool) -> str:
     """One subtitle file for a video in several parts, from the subtitles of each part. Nothing if one is missing."""
+    folder = saved_folder("video-" + digest(" ".join(map(digest, urls))))
+    path = os.path.join(folder, "parts.srt")
+    if os.path.isfile(path):
+        return path
     texts = parallel(lambda url: fetch_subtitle(url, arabic), urls)
     if not all(texts):
         return ""
-    folder = _folder("video-" + _digest("".join(url.split("&expire=")[0] for url in urls)))
     os.makedirs(folder, exist_ok=True)
-    path = os.path.join(folder, "parts.srt")
     with open(path, "w", encoding="utf-8") as f:
         f.write(translate.join(texts, lengths))
     return path
@@ -314,7 +397,7 @@ def describe(files: list[str]) -> str:
         minutes = minutes_blocked()
         if minutes:
             return f"Arabic subtitles: the free service is busy, try again in about {minutes} min."
-        return "Arabic subtitles: none found, and no English ones to translate."
+        return "Arabic subtitles: none found."
     name = os.path.basename(files[0])
     if name.startswith("translated"):
         return "Arabic subtitles: translated from English on this computer."
@@ -347,12 +430,47 @@ def _match_rank(name: str, query: str) -> int:
     return 0 if name == query else 1 if name.startswith(query) else 2 if query in name else 3
 
 
+def _search_justwatch(query: str) -> list[Title]:
+    """
+    The best results of a second catalogue. It knows other names of a title ("Goblin", "الورثة"), and the famous
+    title comes first when several have the same name.
+    """
+    data = fetch_json(JUSTWATCH, {"query": JUSTWATCH_SEARCH, "variables": {"name": query}})
+    titles = []
+    for edge in ((((data or {}).get("data") or {}).get("popularTitles") or {}).get("edges") or []):
+        about, kind = edge["node"].get("content") or {}, "movie" if edge["node"].get("objectType") == "MOVIE" else "series"
+        imdb_id = (about.get("externalIds") or {}).get("imdbId")
+        if imdb_id and about.get("title"):
+            titles.append(Title(name=about["title"], kind=kind, imdb_id=imdb_id, year=str(about.get("originalReleaseYear") or ""),
+                                label=kind.capitalize()))
+    return [t for i, t in enumerate(titles) if i == 0 or _match_rank(t.name, query) < 3]
+
+
 def search_movies_and_series(query: str) -> list[Title] | None:
-    """Search the catalogue. None = the catalogue can't be reached."""
-    movies, series = parallel(lambda kind: _search_catalogue(kind, query), ["movie", "series"])
-    if movies is None and series is None:
+    """Search the catalogues. None = they can't be reached."""
+    movies, series, famous = parallel(lambda search: search(), [
+        lambda: _search_catalogue("movie", query), lambda: _search_catalogue("series", query), lambda: _search_justwatch(query)])
+    if movies is None and series is None and not famous:
         return None
-    return sorted((movies or []) + (series or []), key=lambda t: _match_rank(t.name, query))[:MAX_TITLES]
+    found = {t.imdb_id: t for t in [*famous, *(movies or []), *(series or [])]}
+    for also in famous:  # the same title, perhaps under a name that is closer to what was typed
+        title = found[also.imdb_id]
+        if title.name.lower() != also.name.lower():
+            title.name, other = sorted([title.name, also.name], key=lambda name: _match_rank(name, query))
+            title.other_names = [other, *title.other_names]
+    known = {t.imdb_id: place for titles in (movies, series) for place, t in enumerate(titles or [])}
+    second = {t.imdb_id: place for kind in ("movie", "series") for place, t in enumerate(t for t in famous if t.kind == kind)}
+
+    def order(title: Title) -> tuple:
+        one, other = known.get(title.imdb_id, MAX_TITLES), second.get(title.imdb_id, MAX_TITLES)
+        rank = _match_rank(title.name, query)
+        if one == other == 0:
+            rank = min(rank, -1)  # both are sure
+        elif rank and famous and title.imdb_id == famous[0].imdb_id:
+            rank = 0 if title.imdb_id in known else 0.5  # both know it by this name, or after those with exactly this one
+        return rank, min(one, other), one + other, one  # what both know is more famous
+
+    return sorted(found.values(), key=order)[:MAX_TITLES]
 
 
 def parse_runtime(text: str) -> int:

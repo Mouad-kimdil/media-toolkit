@@ -29,6 +29,7 @@ import arabic_subs
 import check_setup
 import check_up
 import downloads
+import fitting
 import following
 import history
 import main
@@ -134,12 +135,51 @@ class SubtitleServer(Quiet):
             self.assertIn("ترجمة", f.read())
         self.assertIn("translated", arabic_subs.describe(files))
 
+    def test_real_length_of_an_episode(self):
+        late = translate.to_srt([*((t, t + 6, "Hi") for t in range(0, 3001, 100)), (5400, 5401, "Visit our site")])
+        arabic_subs.fetch_subtitle.side_effect = lambda url, arabic: ARABIC_SRT if arabic else late
+        first = arabic_subs.spoken_minutes("series/tt1:1:1")
+        self.assertEqual(max(first), 50.1)  # without the advert
+        count = len(self.requests)
+        self.assertEqual(arabic_subs.spoken_minutes("series/tt1:1:1"), first)
+        self.assertEqual(len(self.requests), count)  # from the disk
+        self.assertEqual(arabic_subs.spoken_minutes(""), [])
+        arabic_subs.fetch_subtitle.side_effect = lambda url, arabic: None
+        self.assertEqual(arabic_subs.spoken_minutes("series/tt1:1:2"), [])
+
     def test_block_is_respected_and_explained(self):
         self.status = 429
         self.assertEqual(self.names("movie/tt1"), [])
         self.assertEqual(self.names("movie/tt2"), [])
         self.assertEqual(len(self.requests), 1)  # no retry, and nothing more after the block
         self.assertIn("about 60 min", arabic_subs.describe([]))
+
+    def test_a_video_site_that_refuses_is_left_alone(self):
+        self.status = 429
+        refusing = arabic_subs.SUBTITLES
+        self.patch(arabic_subs, "SUBTITLES", "https://other")
+        arabic_subs._wants_a_pause.clear()
+        self.addCleanup(arabic_subs._wants_a_pause.clear)
+        for _ in range(3):
+            self.assertIsNone(arabic_subs._fetch(refusing + "/api/timedtext?v=1"))
+        self.assertEqual(len(self.requests), 1)
+        arabic_subs.explain_refusal("https://files/x")
+        self.assertEqual(self.out.getvalue(), "")
+        arabic_subs.explain_refusal(refusing + "/y")
+        self.assertIn("own Arabic subtitles", self.out.getvalue())
+        arabic_subs.fetch_subtitle.side_effect = lambda url, arabic: None
+        self.assertEqual(arabic_subs.get_arabic("", arabic_subs.Captions(english=refusing + "/y")), [])
+        self.assertIn("its own subtitles, but the site refuses", self.out.getvalue())
+
+    def test_subtitles_of_a_video_are_kept(self):
+        link = lambda ei, lang="ar": f"https://www.youtube.com/api/timedtext?v=abc&ei={ei}&expire=5{ei}&lang={lang}&fmt=srt&signature={ei}"
+        self.assertEqual(arabic_subs.digest(link("1")), arabic_subs.digest(link("2")))
+        self.assertNotEqual(arabic_subs.digest(link("1")), arabic_subs.digest(link("1", "en")))
+        fetch = arabic_subs.fetch_subtitle
+        fetch.side_effect = lambda url, arabic: ARABIC_SRT
+        for ei in "123":
+            self.assertEqual(self.names("", arabic_subs.Captions(arabic=link(ei))), ["arabic-own.ar.srt"])
+        self.assertEqual(fetch.call_count, 1)
 
     def test_video_captions_work_while_blocked(self):
         self.status = 429
@@ -200,9 +240,32 @@ class Catalogue(Quiet):
 
     def test_exact_names_come_first(self):
         found = {"movie": [Title("El Camino", "movie", "tt1")], "series": [Title("Breaking Bad", "series", "tt2")]}
+        self.patch(arabic_subs, "_search_justwatch", return_value=[])
         with mock.patch.object(arabic_subs, "_search_catalogue", side_effect=lambda kind, q: found[kind]):
             names = [t.name for t in arabic_subs.search_movies_and_series("breaking bad")]
         self.assertEqual(names, ["Breaking Bad", "El Camino"])
+
+    def test_two_catalogues_are_searched(self):
+        show = lambda name, number: Title(name, "series", f"tt{number}")
+        first = self.patch(arabic_subs, "_search_catalogue", return_value=[])
+        node = lambda name, number: {"node": {"objectType": "SHOW", "content": {
+            "title": name, "originalReleaseYear": 2016, "externalIds": {"imdbId": number and f"tt{number}"}}}}
+        answer = {"data": {"popularTitles": {"edges": [node("Guardian: The Great God", 1), node("Something else", 2), node("No number", None)]}}}
+        self.patch(arabic_subs, "fetch_json", return_value=answer)
+        found = lambda query: [t.imdb_id for t in arabic_subs.search_movies_and_series(query)]
+        self.assertEqual(found("goblin"), ["tt1"])  # known by another name; the unsure ones are left out
+        first.side_effect = lambda kind, query: [show("Goblin", 5)] if kind == "series" else []
+        self.assertEqual(found("goblin"), ["tt5", "tt1"])  # the exact name first
+        first.side_effect = lambda kind, query: [show("Goblin", 5), show("Guardian: The Great God", 1)] if kind == "series" else []
+        self.assertEqual(found("goblin"), ["tt1", "tt5"])  # unless both catalogues know the other one by this name
+        first.side_effect = lambda kind, query: [show("The Great God", 7)] if kind == "movie" else [show("x", 6), show("God", 1)]
+        answer["data"]["popularTitles"]["edges"][0]["node"]["content"]["title"] = "The Great God"
+        best = arabic_subs.search_movies_and_series("the great god")[0]
+        self.assertEqual((best.imdb_id, best.name, best.other_names), ("tt1", "The Great God", ["God"]))
+        first.side_effect = lambda kind, query: None
+        self.assertEqual(found("goblin"), ["tt1"])
+        arabic_subs.fetch_json.return_value = None
+        self.assertIsNone(arabic_subs.search_movies_and_series("goblin"))
 
     def test_runtime_formats(self):
         for text, minutes in (("148 min", 148), ("2h28min", 148), ("2h", 120), ("", 0)):
@@ -271,7 +334,79 @@ class Sources(Quiet):
         self.assertEqual(sources.local_queries(pit, pit.episodes[3], names), ["Çukur 4. Bölüm", "الحفرة الجزء 2 الحلقة 2"])
         self.assertEqual(sources.local_queries(pit, None, names), ["Çukur tek parça", "الحفرة فيلم كامل"])
         self.assertEqual(sources.local_names(Title("Lost", "series"), known("Lost", "Lost", "US")), [])
-        self.assertEqual(sources.local_names(self.anime, known("ナルト", "ناروتو", "JP")), [])
+
+    def test_people_who_talk_about_an_episode_are_left_out(self):
+        for text in ("Naruto Episode 5 reactions", "Naruto Episode 5 After Show", "ناروتو الحلقة 5 ردة فعل", "Naruto 5화 풀리액션"):
+            self.anime.other_names = ["ناروتو"]
+            self.assertFalse(sources.is_wanted(text, self.anime, Episode(5)), text)
+        self.assertTrue(sources.length_fits(21, self.anime, Episode(5)))
+        self.assertFalse(sources.length_fits(17, self.anime, Episode(5)))  # an anime is always as long as it says
+        self.assertTrue(sources.length_fits(35, Title("Lost", "series", runtime=45), Episode(5)))
+
+    def test_only_videos_as_long_as_the_episode_are_listed(self):
+        show = Title("Nine Puzzles", "series", runtime=55)
+        video = lambda name, minutes, **more: {"title": f"Nine Puzzles Episode 1 {name}", "duration": minutes * 60, "url": name, "channel": "x", **more}
+        self.patch(sources, "_on_youtube", return_value=[
+            video("so good", 40), video("same name", 46, channel_is_verified=True), video("all in one", 70), video("whole", 53)])
+        find = lambda *spoken: [s.url for s in sources.on_youtube(show, Episode(1), (), lambda: list(spoken))]
+        self.assertEqual(find(52.1), ["whole"])
+        self.assertEqual(find(30.2, 52.1), ["whole"])  # one version of the subtitles is enough
+        self.assertEqual(self.out.getvalue(), "")
+        self.assertEqual(find(), ["same name"])  # nothing to compare with: only official channels
+        self.assertIn("Left out 3 that couldn't be checked: there are no subtitles", self.out.getvalue())
+        self.patch(sources, "subtitles_paused", return_value=True)
+        find()
+        self.assertIn("try again in a few minutes", self.out.getvalue())
+        for minutes, last, wanted in ((23.6, 22.9, True), (17, 22.9, False), (30, 22.9, False), (62.7, 62.8, True), (134, 120, True), (115, 120, True)):
+            self.assertEqual(sources.is_whole(minutes, [last]), wanted, minutes)
+
+    def test_other_things_of_the_same_length(self):
+        skin = Title("Under the Skin", "series", runtime=40, other_names=["猎罪图鉴"])
+        video = lambda name, channel, **more: {"title": name, "duration": 2400, "url": channel, "channel": channel, **more}
+        self.patch(sources, "_on_youtube", return_value=[
+            video("Blacksad: Under the Skin Episode 20 Finale", "Purity Gaming", channel_is_verified=True),
+            video("Friday Episode 20: Under the Skin", "archaeology"), video("behind the culprit | 猎罪图鉴 EP20", "Linmon")])
+        found = sources.on_youtube(skin, Episode(20), [("猎罪图鉴", "zh")], lambda: [38.0])
+        self.assertEqual([s.url for s in found], ["Linmon", "archaeology"])
+
+    def test_another_season_without_a_space(self):
+        skin = Title("Under the Skin", "series", other_names=["猎罪图鉴"])
+        self.assertTrue(sources.is_wanted("【ENG SUB】Under the Skin ▶ EP 01", skin, Episode(1)))
+        self.assertFalse(sources.is_wanted("ENG SUB【Under The Skin2】EP01——", skin, Episode(1)))
+        self.assertFalse(sources.is_wanted("【猎罪图鉴2】第1集", skin, Episode(1)))
+
+    def test_a_short_name_inside_a_longer_one(self):
+        place = lambda text, *names: sources._place_of_name(text, Title(names[0], "series", other_names=list(names[1:])))
+        for text, name, wanted in (
+            ("[Full/K-Drama] Stranger EP.2 | #Engsub #ChoSeungwoo", "Stranger", 0), ("[CC/FULL] Dr.Stranger EP02 | 닥터이방인", "Stranger", 2),
+            ("NARUTO VOSTFR - EP05 - Recalés ?", "Naruto", 0), ("NARUTO SHIPPUDEN - EP05 VOSTFR", "Naruto", 2),
+            ('TWICE REALITY "TIME TO TWICE" DEATH NOTE EP.02', "Death Note", 1), ("مسلسل الهيبة | الحلقة 2 | بطولة", "الهيبة", 0),
+            ("المسلسل الكوري المعالج الحلقه الثانيه", "المعالج", 0), ("Çukur 1. Sezon 2. Bölüm (Full HD)", "Çukur", 0),
+        ):
+            self.assertEqual(place(text, name), wanted, text)
+        veil = Title("The Veil", "series", other_names=["검은 태양", "القناع"])
+        for text, wanted in (("THE VEIL: EPISODE 1", True), ("{Split the Veil-Ep.12} It's a Game Changer", False),
+                             ("Gelin 7.Bölüm | Behind the Veil Episode 7", False), ("MBC 검은 태양 1회 풀버전", True), ("The Veil | EP01", True)):
+            self.assertEqual(sources.is_about(text, veil), wanted, text)
+        self.assertTrue(sources.is_about("白夜追凶第一季 Day and Night EP01", Title("Day and Night", "series")))
+        video = lambda name: {"title": name, "duration": 3600, "url": name, "channel_is_verified": True}
+        self.patch(sources, "_on_youtube", return_value=[video("Dr. Stranger EP.2"), video("Stranger EP.2")])
+        self.assertEqual([s.url for s in sources.on_youtube(Title("Stranger", "series", runtime=60), Episode(2))], ["Stranger EP.2"])
+
+    def test_official_channels_are_searched(self):
+        heirs = Title("The Heirs", "series", runtime=60)
+        video = lambda name, **more: {"title": name, "duration": 3600, "url": name, "channel": "x", **more}
+        answers = {"The Heirs EP02 SBS World": [video("The Heirs EP02 fan"), video("The Heirs EP02", channel_id=sources.OFFICIAL_CHANNELS[0])]}
+        search = self.patch(sources, "_on_youtube", side_effect=lambda query: answers.get(query, []))
+        found = sources.on_youtube(heirs, Episode(2), [("상속자들", "ko"), ("الورثة", "ar")])
+        self.assertEqual([s.url for s in found], ["The Heirs EP02"])  # only channels that are sure
+        self.assertIn("✓", found[0].label)
+        self.assertIn("The Heirs EP.2 KBS WORLD", [call.args[0] for call in search.call_args_list])
+        self.assertEqual(sources.official_queries(heirs, None, [("상속자들", "ko")]), [])
+        self.assertEqual(sources.official_queries(self.anime, Episode(5), []), [])
+        self.assertEqual(sources.local_names(self.anime, [{"content": {"originalTitle": "ナルト", "productionCountries": ["JP"]}}]), [])
+        jumong = [{"content": {"originalTitle": "주몽 (Jumong)", "productionCountries": ["KR"]}, "arabic": {}}]
+        self.assertEqual(sources.local_names(Title("Jumong", "series"), jumong), [("주몽", "ko")])
 
     def test_original_sound_comes_before_other_dubs(self):
         video = lambda name, seen=True: {"title": name, "duration": 2700, "url": name, "channel": "tv", "channel_is_verified": seen}
@@ -279,7 +414,20 @@ class Sources(Quiet):
             video("Lost Episode 1 Hindi Dubbed"), video("Lost Episode 1 fan", False), video("Lost Episode 1"), video("Lost Episode 1 Hindi مدبلج")])
         found = sources.on_youtube(Title("Lost", "series", runtime=45), Episode(1))
         self.assertEqual([s.url for s in found],
-                         ["Lost Episode 1", "Lost Episode 1 Hindi مدبلج", "Lost Episode 1 Hindi Dubbed", "Lost Episode 1 fan"])
+                         ["Lost Episode 1", "Lost Episode 1 Hindi مدبلج", "Lost Episode 1 fan"])
+
+    def test_foreign_dubs_are_left_out(self):
+        for name, dub in (
+            ("Reborn Rich (2022) Episode 01 Hindi Dubbed", True), ("Fireworks Of My Heart Episode 1 | Urdu | 1080p", True),
+            ("พากย์ไทย | EP.01 | Under the Skin", True), ("Teach you a lesson Ep 02 agasobanuye by rocky", True), ("Naruto VF - EP05", True),
+            ("Drama Episode 1 (English Dub)", True), ("سریال کره ای قسمت 1 دوبله فارسی", True), ("[더빙] 1화", True),
+            ("TRACER EPISODE 1 SUB INDO", False), ("The Untamed EP. 02 【INDO SUB】", False), ("boys over flowers malay sub ep2", False),
+            ("[FULL•SUB] Awaken Ep.01｜ENG/SPA subbed", False), ("Drama Ep 1 with Hindi subtitles", False), ("NARUTO VOSTFR - EP05", False),
+            ("مسلسل الحفرة الحلقة 2 (Arabic Dubbed)", False), ("Drama Ep 1 Arabic Dubbed", False), ("[CC/FULL] Doctor John EP01", False),
+            ("Blood EP.2 [SUB : KOR, ENG, CHN, MLY, VIE, IND]", False),
+        ):
+            self.assertEqual(sources.is_foreign_dub(name, {"ko"}), dub, name)
+        self.assertFalse(sources.is_foreign_dub("La casa de papel capítulo 1 español", {"es"}))  # the original voices
 
     def test_a_stalled_archive_does_not_hold_up_the_rest(self):
         stalled = threading.Event()
@@ -366,10 +514,10 @@ class Sources(Quiet):
             return {"duration": 10 * n, "requested_formats": [
                 {"url": f"v{n}?a=1&dur={10 * n}.5&b", "format_id": "399"}, {"url": f"é{n}", "format_id": sound}]}
         both = [part(1), part(2, "140")]
-        self.assertEqual(parts.address(both), "edl://%17%v1?a=1&dur=10.5&b,length=10.5;%17%v2?a=1&dur=20.5&b,length=20.5"
-                                              ";!new_stream;%3%é1,length=10.5;%3%é2,length=20.5")
+        self.assertEqual(parts.address(both), "edl://!no_chapters;%17%v1?a=1&dur=10.5&b,length=10.5;%17%v2?a=1&dur=20.5&b,length=20.5"
+                                              ";!new_stream;!no_chapters;%3%é1,length=10.5;%3%é2,length=20.5")
         only = {"duration": 5, "formats": [{"url": "x", "vcodec": "h", "acodec": "a"}]}
-        self.assertEqual(parts.address([only, only]), "edl://%1%x,length=5.0;%1%x,length=5.0")
+        self.assertEqual(parts.address([only, only]), "edl://!no_chapters;%1%x,length=5.0;%1%x,length=5.0")
         self.assertEqual(parts.address([part(1), only]), "")
         self.patch(sources.video_download, "get_video_info", side_effect=lambda url: None if url == "gone" else part(1))
         works = self.patch(parts, "_works", return_value=True)
@@ -392,7 +540,7 @@ class Sources(Quiet):
         info = {"extractor_key": "Youtube", "duration": 5, "webpage_url": "page", "formats": [picture(720), picture(1080), picture(2160)],
                 "requested_formats": [picture(2160), stream("sound")]}
         works = self.patch(parts, "_works", return_value=True)
-        self.assertEqual(parts.single(info), "edl://%5%p1080,length=5.0;!new_stream;%5%sound,length=5.0")
+        self.assertEqual(parts.single(info), "edl://!no_chapters;%5%p1080,length=5.0;!new_stream;!no_chapters;%5%sound,length=5.0")
         info["requested_formats"][0] = {**picture(1080), "url": "list.m3u8", "protocol": "m3u8_native"}
         self.assertIn("p1080", parts.single(info))
         self.assertEqual(parts.single({**info, "extractor_key": "Vimeo"}), "")
@@ -401,6 +549,16 @@ class Sources(Quiet):
         self.patch(video_download, "get_video_info", return_value=info)
         self.assertEqual(parts.single(info), "")  # mpv may try it its own way
         self.assertEqual(parts.single({}), "")
+
+    def test_intel_macs_get_the_picture_they_can_decode(self):
+        picture = lambda height, codec: {"height": height, "vcodec": codec, "acodec": "none", "protocol": "https"}
+        old, new, large = picture(1080, "avc1.64"), picture(1080, "av01.0"), picture(1440, "vp9")
+        mac = self.patch(players, "intel_mac", return_value=True)
+        self.assertIs(parts._picture({"formats": [old, new]}, new), old)
+        self.assertIs(parts._picture({"formats": [old, new, large]}, large), old)
+        self.assertIs(parts._picture({"formats": [picture(360, "avc1"), new]}, new), new)
+        mac.return_value = False
+        self.assertIs(parts._picture({"formats": [old, new]}, new), new)
 
     def test_sound_of_a_part(self):
         def track(name, language, giver, quality=3, codec="mp4a.40", note=""):
@@ -452,6 +610,28 @@ class Picking(Quiet):
         with mock.patch.object(picker, "prompt", side_effect=["1-5"]):
             self.assertEqual(picker.pick_episodes(self.episodes, allow_range=True), self.episodes)
 
+    def shown(self, names, watched=()):
+        """What the list of episodes looks like."""
+        self.out.seek(0)
+        self.out.truncate()
+        with mock.patch.object(picker, "prompt", return_value="1"):
+            picked = picker.pick_episodes([Episode(n, name=name) for n, name in enumerate(names, 1)], False, set(watched))
+        self.assertEqual([e.number for e in picked], [1])
+        return [line.strip() for line in self.out.getvalue().splitlines() if re.match(r"  (?:\d+\)|Episode|Last)", line)]
+
+    def test_episodes_without_names_get_one_line(self):
+        for names in ([""] * 16, [f"Episode {n}" for n in range(1, 17)], [f"Episode #1.{n}" for n in range(1, 17)],
+                      ["Ep. 1", "", "TBA", *[" "] * 13]):
+            self.assertEqual(self.shown(names), ["Episodes 1–16"], names[0])
+        self.assertEqual(self.shown([""] * 16, ["1:2", "1:3"]), ["Episodes 1–16", "Last watched: 3"])
+        self.assertEqual(self.shown(["Episode 1"]), ["Episode 1"])
+
+    def test_episodes_with_names_are_listed(self):
+        self.assertEqual(self.shown(["Appear", "Episode 2"], ["1:1"]), ["1) Appear  ✓ watched", "2) Episode 2"])
+        for name in ("Episode 1: Burns", "Epilogue", "500 Million Game I", "Episode One"):
+            self.assertEqual(self.shown([name]), [f"1) {name}"])
+        self.assertEqual(self.shown(["Name"] * 61), ["Episodes 1–61"])
+
     def test_gaps_become_separate_ani_cli_runs(self):
         self.assertEqual(anime.episode_args([Episode(n) for n in (1, 2, 4, 6, 7)]), ["1-2", "4", "6-7"])
 
@@ -480,6 +660,7 @@ class Shim(Quiet):
                 self.patch(players.sys, "platform", system)
                 self.patch(players.platform, "machine", lambda: machine)
                 self.assertEqual("--scale=lanczos" in players.picture_options(player), avoided)
+                self.assertEqual("--hwdec-codecs=h264,hevc" in players.picture_options(player), avoided)
 
     def test_vlc_gets_subtitles_and_sound_in_one_option(self):
         subtitle, sound = "https://a/b.vtt", "https://a/sound.m3u8"
@@ -1112,6 +1293,66 @@ class OwnVideo(Quiet):
         self.patch(video_subtitles.sync, "speech_signal", lambda video: self.speech(self.english, 2))
         self.save("early", [(a - 4, b - 4, t) for a, b, t in self.english])
         self.check("مرحبا", "moved +4.0 s to fit")
+
+    def fit(self, sounds):
+        """Fit the saved subtitles the way the background process does it."""
+        job = os.path.join(self.dir, "job.json")
+        done = os.path.join(self.dir, "fitted.txt")
+        with open(job, "w", encoding="utf-8") as f:
+            json.dump({"video": "v", "files": self.files, "sounds": sounds, "done": done}, f)
+        self.patch(sys, "argv", ["fitting.py", job])
+        fitting.main()
+        return done
+
+    def test_the_right_subtitles_are_found_while_the_video_plays(self):
+        self.save("other", self.cues("x"))
+        self.save("early", [(a - 4, b - 4, t) for a, b, t in self.english])
+        whole = self.speech(self.english, 2)
+        half = len(whole) // 2 // sync.RATE * sync.RATE
+        sounds = {"one": whole[:half], "two": whole[half:], "refused": None}
+        self.patch(sync, "speech_signal", side_effect=lambda link: sounds[link])
+        self.assertEqual(fitting.known("v", self.files), [])
+        done = self.fit([(["refused", "one"], half / sync.RATE), (["two"], (len(whole) - half) / sync.RATE)])
+        with open(done, encoding="utf-8") as f:
+            path, did = f.read().split("\n")[:2]
+        self.assertEqual(did, "another version, moved +4.0 s")
+        self.assertEqual(fitting.known("v", self.files)[0], path)  # the next time it is ready at once
+        with open(path, encoding="utf-8") as f:
+            self.assertAlmostEqual(translate.parse_cues(f.read())[200][0], self.english[200][0], delta=0.25)
+
+    def test_every_part_can_start_a_little_later(self):
+        whole, cut = self.speech(self.english, 2), 900 * sync.RATE
+        parts = [whole[:cut], np.concatenate([self.speech(self.cues("x"), 2)[:5 * sync.RATE], whole[cut:]])]  # 5 s more in between
+        found = sync.best_fit_of_parts(self.english, parts)
+        self.assertIsInstance(found, sync.PartsFit)
+        self.assertTrue(found.heard)
+        self.assertEqual([round(fit.shift) for fit in found.fits], [0, 5])
+        moved = {text: start for start, _, text in found.move([(100, 101, "first"), (1200, 1201, "second"), (9999, 9999.5, "too late")])}
+        self.assertAlmostEqual(moved["first"], 100, delta=0.25)
+        self.assertAlmostEqual(moved["second"], 1205, delta=0.25)
+        self.assertNotIn("too late", moved)
+        self.assertIsInstance(sync.best_fit_of_parts(self.english, [whole[:cut], whole[cut:]]), sync.Fit)
+        self.assertFalse(sync.best_fit_of_parts(self.cues("x"), parts).heard)
+
+    def test_nothing_changes_when_the_sound_does_not_tell(self):
+        self.save("other", self.cues("x"))
+        self.patch(sync, "speech_signal", side_effect=lambda link: self.speech(self.english, 2) if link == "a" else None)
+        for sounds in ([(["a"], 0)], [(["refused"], 0)]):
+            self.assertFalse(os.path.exists(self.fit(sounds)))
+            self.assertEqual(fitting.known("v", self.files), [])
+
+    def test_which_videos_are_listened_to(self):
+        track = lambda name, **more: {"url": name, "vcodec": "none", "acodec": "opus", "protocol": "https", **more}
+        info = {"formats": [track("large", abr=128, language_preference=10), track("small", abr=48, language_preference=10),
+                            track("dub", abr=30, language_preference=-1), track("list", abr=5, language_preference=10, protocol="m3u8")]}
+        self.assertEqual(fitting.sound_of([info], [60], ["played"]), [(["small", "played"], 60)])
+        self.assertEqual(fitting.sound_of([info, {}], [60, 60], ["a", "b"]), [])
+        self.assertFalse(fitting.needed([]))
+        self.assertFalse(fitting.needed(["/x/video-1a/arabic-own.ar.srt"]))
+        self.assertTrue(fitting.needed(["/x/series-tt1-1-1/arabic-1.ar.srt"]))
+        start = self.patch(fitting, "start", return_value=["--script=x"])
+        self.assertEqual(watch.listen(sources.Source("x", "tool"), {}, ["/x/a.srt"], self.dir), start.return_value)
+        self.assertEqual(start.call_args.args[2], [])  # its sound isn't known, so nothing is started
 
     def test_says_when_the_timing_is_unknown(self):
         self.patch(video_subtitles.sync, "speech_signal", lambda video: self.speech(self.cues("x"), 2))

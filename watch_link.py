@@ -13,26 +13,16 @@ import my_links
 import watch
 from arabic_subs import Title
 from picker import pick_episodes, pick_season
-from sources import Source, episode_in
+from sources import Source, episode_in, pieces_of
 from ui import ask_yes_no, prompt, section
 from video_subtitles import Name, find_episode, identify
-
-# What surrounds the name in the title of a video. It is cut there.
-EDGES = re.compile(
-    r"[|｜•《》【】\[\]()«»“”\"]|\s[-–—:]+\s|\b(?:19|20)\d\d\b|s\d{1,2}\s*e\d+|#\s*\d+|第\s*\d+\s*[季期部集話话回]"
-    r"|\b(?:season|saison|temporada|episode|épisode|episodio|cap[ií]tulo|ep|eps|الموسم|الجزء|الحلقة|الحلقه|حلقة)\b[\s.:#-]*(?:\d+|ال\w+)"
-    r"|\d+\s*\.?\s*(?:sezon|b[öo]l[üu]m|회|화|集|回|話|话)", re.I)
-AROUND = re.compile(
-    r"\b(?:eng(?:lish)?|arabic|indo|sub(?:s|bed|titles?|titled)?|dubbed|full|movies?|film|official|complete|completo|series?|episodes?|all"
-    r"|seasons?|playlist|hd|fhd|uhd|4k|\d{3,4}p|izle|tek parça|tüm|tam|bölümler|bölümleri|sezonlar|مسلسل|فيلم|كامل|كاملة|الحلقات|حلقات|جميع|مترجم|مترجمة|مدبلج|حصريا|حصرياً)\b", re.I)
 
 
 def name_of(text: str) -> Name:
     """Title, year, season and episode from the title of a video, such as "ENG SUB《陈情令 The Untamed》EP02"."""
     season, numbers = episode_in(text)
     year = re.search(r"\b(?:19|20)\d\d\b", text)
-    pieces = [" ".join(AROUND.sub(" ", piece).split()).strip(" -–—:،,.") for piece in EDGES.split(text)]
-    title = next((piece for piece in pieces if re.search(r"[^\W\d_]{2}", piece)), text)
+    title = next(iter(pieces_of(text)), text)
     latin = " ".join(re.findall(r"[a-z][a-z0-9'’:.&-]*", title, re.I))
     if re.search("[\u3400-\u9fff\uac00-\ud7af]", title) and len(latin) > 3:  # both names: the catalogue has the English one
         title = latin

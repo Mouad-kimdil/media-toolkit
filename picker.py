@@ -1,5 +1,6 @@
 """Menus shared by movies and anime."""
 
+import re
 import urllib.parse
 import webbrowser
 
@@ -9,6 +10,7 @@ from arabic_subs import Episode, Title, simplify
 from ui import prompt, prompt_choice, section
 
 LIST_LIMIT = 60  # longer seasons are shown as a range
+NO_NAME = re.compile(r"\s*(?:(?:episode|ep)\b\.?)?\s*#?[\d.]*\s*|\s*tb[ad]\s*", re.I)  # "", "Episode 5", "Episode #1.5", "TBA"
 
 
 def rival_names(picked: Title, titles: list[Title]) -> list[str]:
@@ -66,14 +68,18 @@ def parse_episodes(raw: str, episodes: list[Episode]) -> list[Episode]:
 
 
 def pick_episodes(episodes: list[Episode], allow_range: bool, watched: set[str] = frozenset()) -> list[Episode]:
-    """Let the user pick from all the episodes. Empty list = go back. `watched` ones get a mark."""
+    """
+    Let the user pick from all the episodes. Empty list = go back. `watched` ones get a mark.
+    A list only helps with names to read. The catalogue has none for many series: those get one line.
+    """
     section("Choose episode")
-    if len(episodes) <= LIST_LIMIT:
+    if len(episodes) <= LIST_LIMIT and not all(NO_NAME.fullmatch(e.name) for e in episodes):
         for e in episodes:
             mark = "✓ watched" if f"{e.season}:{e.number}" in watched else ""
             print(f"  {e.number}) {e.name}  {mark}".rstrip())
     else:
-        print(f"  Episodes {episodes[0].number}–{episodes[-1].number}")
+        first, last = episodes[0].number, episodes[-1].number
+        print(f"  Episodes {first}–{last}" if first != last else f"  Episode {first}")
         seen = [e.number for e in episodes if f"{e.season}:{e.number}" in watched]
         if seen:
             print(f"  Last watched: {seen[-1]}")

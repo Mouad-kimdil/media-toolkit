@@ -82,13 +82,18 @@ def ensure_command(command: str, package: str, reason: str) -> bool:
     return False
 
 
+def intel_mac() -> bool:
+    return sys.platform == "darwin" and platform.machine() == "x86_64"
+
+
 def picture_options(player: str) -> list[str]:
     """
     Keep mpv from showing a plain blue picture on Intel Macs. Their graphics can't run its best
     enlarging filters (often chosen in mpv.conf) or its way of measuring HDR brightness.
+    Their VP9 decoder freezes with YouTube's videos, so only the reliable ones are used.
     """
-    if player == "mpv" and sys.platform == "darwin" and platform.machine() == "x86_64":
-        return ["--scale=lanczos", "--cscale=lanczos", "--dscale=mitchell", "--hdr-compute-peak=no"]
+    if player == "mpv" and intel_mac():
+        return ["--scale=lanczos", "--cscale=lanczos", "--dscale=mitchell", "--hdr-compute-peak=no", "--hwdec-codecs=h264,hevc"]
     return []
 
 

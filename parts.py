@@ -10,8 +10,9 @@ import tempfile
 import time
 import urllib.request
 
+import players
 import video_download
-from arabic_subs import Captions, joined_subtitle, parallel
+from arabic_subs import Captions, explain_refusal, joined_subtitle, parallel
 
 TALLEST = 1440  # a larger picture only makes a laptop stutter
 
@@ -51,10 +52,15 @@ def _giver(stream: dict) -> str:
 
 
 def _picture(info: dict, best: dict) -> dict:
-    """The best one that is a plain file and not too large. yt-dlp lists the best last."""
+    """
+    The best one that is a plain file and not too large. yt-dlp lists the best last.
+    Intel Macs get H.264: newer kinds keep their processor so busy that the video stutters.
+    """
     fits = lambda f: f.get("protocol", "https") == "https" and 0 <= (f.get("height") or 0) <= TALLEST
     others = [f for f in info.get("formats") or [] if f.get("acodec") == "none" and f.get("height") and fits(f)]
-    return best if fits(best) or not others else others[-1]
+    chosen = best if fits(best) or not others else others[-1]
+    easy = [f for f in others if (f.get("vcodec") or "").startswith("avc1")] if players.intel_mac() else []
+    return easy[-1] if easy and easy[-1]["height"] >= min(1080, chosen.get("height") or 0) else chosen
 
 
 def _sound(info: dict, picture: dict, other: dict) -> dict:
@@ -88,6 +94,11 @@ def lengths(infos: list[dict]) -> list[float]:
     return [_length(info, streams[0]) for info, streams in zip(infos, _streams(infos))]
 
 
+def sounds(infos: list[dict]) -> list[str]:
+    """The addresses of the sound that is played."""
+    return [streams[-1]["url"] for streams in _streams(infos)]
+
+
 def single(info: dict) -> str:
     """
     The address of a normal YouTube video, or nothing if mpv should open its page itself. That is slower, and YouTube
@@ -111,7 +122,7 @@ def address(infos: list[dict]) -> str:
         return ""
     tracks = []
     for track in zip(*streams):
-        tracks.append(";".join(f"%{len(stream['url'].encode())}%{stream['url']},length={length}"
+        tracks.append("!no_chapters;" + ";".join(f"%{len(stream['url'].encode())}%{stream['url']},length={length}"
                                for stream, length in zip(track, lengths(infos))))
     return "edl://" + ";!new_stream;".join(tracks)
 
@@ -122,6 +133,8 @@ def captions(infos: list[dict], each: list[Captions]) -> Captions:
         links = [getattr(own, kind) for own in each]
         if all(links) and (path := joined_subtitle(links, lengths(infos), arabic=kind != "english")):
             return Captions(**{kind: path})
+        if all(links) and kind == "arabic":
+            explain_refusal(links[0])
     return Captions()
 
 

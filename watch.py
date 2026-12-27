@@ -5,6 +5,8 @@ import re
 import subprocess
 import webbrowser
 
+import arabic_subs
+import fitting
 import following
 import history
 import my_links
@@ -72,6 +74,18 @@ def beside(video: str) -> list[str]:
     return [path for ending in (".srt", ".ass", ".vtt") if os.path.isfile(path := f"{base}.ar{ending}")]
 
 
+def listen(source: Source, info: dict, files: list[str], session: str) -> list[str]:
+    """Find out in the background which subtitles fit, where the sound can be had quickly."""
+    if not fitting.needed(files) or source.kind == "file" and beside(source.url):
+        return []
+    videos = info.get("parts") or [info] if info else []
+    if source.kind == "file":
+        sounds = [([source.url], 0)]
+    else:
+        sounds = fitting.sound_of(videos, parts.lengths(videos), parts.sounds(videos))
+    return fitting.start(source.url, files, sounds, session)
+
+
 def play(source: Source, subtitle_id: str, start: float = 0, anime: tuple[int, int] = (0, 0)) -> tuple[float, float] | None:
     """
     Play in our own player with Arabic subtitles, from `start` seconds. `anime` is its number and episode for skip_songs.
@@ -85,13 +99,16 @@ def play(source: Source, subtitle_id: str, start: float = 0, anime: tuple[int, i
         return None
     files = beside(target) if source.kind == "file" else []
     files = files or get_arabic(subtitle_id, captions_of(info) if info else Captions())
-    print(f"  {describe(files)}")
+    fitted = fitting.known(source.url, files)
+    print(f"  {describe(fitted or files)}")
     target = parts.single(info) or target
     name, path = player
     session = new_session()
+    listening = [] if fitted or name != "mpv" else listen(source, info, files, session)
+    files = fitted or files
     stopped = position_file(session, "")
     cmd = [path, *picture_options(name), *subtitle_args(name, files), *subtitle_look.arguments(name, path),
-           *position.tracking(name, stopped, start), *skip_songs.arguments(name, *anime), target]
+           *position.tracking(name, stopped, start), *skip_songs.arguments(name, *anime), *listening, target]
     if name == "mpv":
         # YouTube needs a JavaScript runtime to offer every quality
         cmd += [f"--ytdl-raw-options-append=js-runtimes={r}" for r in list(video_download.js_runtimes())[:1]]
@@ -241,6 +258,12 @@ def finish(folder: str, file: str, subtitle_id: str, captions: Captions | None =
     files = get_arabic(subtitle_id, captions)
     print(f"  Saved: {os.path.join(folder, file)}")
     print(f"  {describe(files)}")
+    if fitting.needed(files):
+        found, did = fitting.fit(files, [([os.path.join(folder, file)], 0)])
+        if did:
+            print(f"  Fitted to the sound: {did}.")
+        if found:
+            files = [arabic_subs.write_subtitle(new_session(), *found[0])]
     if files:
         print(f"  Saved: {copy_subtitle(files[0], folder, os.path.splitext(file)[0])}")
 
