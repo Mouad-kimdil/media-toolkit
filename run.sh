@@ -5,7 +5,8 @@
 #
 # Usage: ./run.sh              start the toolkit (installs only what is missing)
 #        ./run.sh book.pdf     go straight to a file, a folder or a link
-#        ./run.sh --update     also get the newest yt-dlp, mov-cli and ani-cli, if something stops working
+#        ./run.sh --update     get the newest toolkit, yt-dlp, mov-cli and ani-cli
+#        ./run.sh --check      find out what is broken, and fix it
 #        ./run.sh --install    add the command "toolkit", which does all this from any folder
 #        ./run.sh --uninstall  remove that command
 #
@@ -80,13 +81,36 @@ uninstall_command() {
     echo "  Removed $target. The toolkit itself is still in $SCRIPT_DIR."
 }
 
+# ─── The newest version of the toolkit itself ───────────────────────────────
+update_toolkit() {
+    local old
+    if [ ! -e .git ] || ! git rev-parse --quiet --verify '@{upstream}' &> /dev/null; then
+        echo "  This copy of the toolkit can't update itself. The newest one is at"
+        echo "  https://github.com/Mouad-kimdil/media-toolkit"
+        return
+    fi
+    echo "  Updating the toolkit…"
+    old="$(git rev-parse HEAD)"
+    if ! git pull --quiet --ff-only; then
+        echo "  That didn't work (the reason is above). The toolkit stays as it is."
+    elif [ "$old" = "$(git rev-parse HEAD)" ]; then
+        echo "  It is already the newest version."
+    else
+        echo "  Done. What is new:"
+        git --no-pager log --no-merges --max-count=15 --format='    • %s' "$old..HEAD"
+        cd "$TOOLKIT_FROM"
+        TOOLKIT_UPDATED="yes" exec bash "$SCRIPT_DIR/run.sh" --update "$@"  # this file may have changed too
+    fi
+}
+
 UPDATE=""
 case "${1:-}" in
-    --update) UPDATE="yes"; shift ;;
+    --update) UPDATE="yes"; shift; [ -n "${TOOLKIT_UPDATED:-}" ] || update_toolkit "$@" ;;
+    --check) shift $#; set -- 0 ;;
     --install) install_command; exit ;;
     --uninstall) uninstall_command; exit ;;
     -*) echo "  Usage: ./run.sh [file, folder or link]"
-        echo "         ./run.sh --update | --install | --uninstall"
+        echo "         ./run.sh --update | --check | --install | --uninstall"
         exit 1 ;;
 esac
 
@@ -147,6 +171,7 @@ if [ -n "$MISSING" ]; then
     fi
 fi
 if [ -n "$UPDATE" ]; then
+    unset TOOLKIT_UPDATED
     echo "  Updating yt-dlp and mov-cli…"
     if "${PIP[@]}" --upgrade "yt-dlp[default]" mov-cli; then
         echo "  Done."
