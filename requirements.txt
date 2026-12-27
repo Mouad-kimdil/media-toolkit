@@ -1,2 +1,6 @@
-yt-dlp>=2024.10.7
-PyMuPDF>=1.23.0
+# Newer PyMuPDF releases have no ready-made build for Intel Macs, and compiling it takes ages.
+--only-binary PyMuPDF
+yt-dlp[default]>=2025.11.12
+PyMuPDF>=1.24.10,<2
+numpy>=1.26
+mov-cli>=4.4

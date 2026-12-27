@@ -17,6 +17,18 @@ build/
 .env
 .env.local
 
+# Downloaded media
+*.part
+*.ytdl
+*.mp4
+*.mkv
+*.webm
+*.m4a
+*.mp3
+*.srt
+*.vtt
+tools/ani-cli/
+
 # IDE / editor
 .idea/
 .vscode/

@@ -3,67 +3,166 @@
 # Media & PDF Toolkit — One script to set up and run the toolkit.
 # No Python or programming knowledge required. Works on macOS and Linux.
 #
-# Usage: ./run.sh   (or: bash run.sh)
+# Usage: ./run.sh              start the toolkit (installs only what is missing)
+#        ./run.sh book.pdf     go straight to a file, a folder or a link
+#        ./run.sh --update     also get the newest yt-dlp, mov-cli and ani-cli, if something stops working
+#        ./run.sh --install    add the command "toolkit", which does all this from any folder
+#        ./run.sh --uninstall  remove that command
 #
 
 set -e
 
+export TOOLKIT_FROM="$PWD"  # file names in the arguments start from here
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-echo ""
-echo "  Media & PDF Toolkit — Setup & Run"
-echo "  ─────────────────────────────────"
-echo ""
+# ─── The command "toolkit" ──────────────────────────────────────────────────
+MARK="# Starts the Media & PDF Toolkit"
+COMMAND_FOLDERS=(/usr/local/bin /opt/homebrew/bin "$HOME/.local/bin")
 
-# ─── 1. Check Python 3 ───────────────────────────────────────────────────────
-if ! command -v python3 &> /dev/null; then
-    echo "  Python 3 is required but not installed."
-    echo ""
-    echo "  Install it:"
-    echo "    • macOS:   Install Xcode Command Line Tools, or: brew install python3"
-    echo "    • Ubuntu:  sudo apt update && sudo apt install python3 python3-venv"
-    echo "    • Fedora:  sudo dnf install python3"
-    echo ""
-    exit 1
-fi
+installed_command() {  # the path of our command, if it exists
+    local folder
+    for folder in "${COMMAND_FOLDERS[@]}"; do
+        if grep -qs "^$MARK" "$folder/toolkit"; then
+            echo "$folder/toolkit"
+            return
+        fi
+    done
+}
 
-PYTHON_CMD="python3"
-for v in 3.12 3.11 3.10 3.9 3.8; do
-    if command -v "python${v}" &> /dev/null; then
-        PYTHON_CMD="python${v}"
-        break
+install_command() {
+    local target other folder
+    target="$(installed_command)"
+    other="$(command -v toolkit || true)"
+    if [ -n "$other" ] && [ "$other" != "$target" ]; then
+        echo "  Another program called toolkit already exists: $other"
+        echo "  Nothing was changed."
+        return 1
     fi
-done
+    if [ -z "$target" ]; then
+        for folder in "${COMMAND_FOLDERS[@]}"; do
+            [ "$folder" = "$HOME/.local/bin" ] && mkdir -p "$folder"
+            if [ -w "$folder" ] && [ ! -e "$folder/toolkit" ]; then
+                target="$folder/toolkit"
+                break
+            fi
+        done
+    fi
+    if [ -z "$target" ]; then
+        echo "  No folder for the command could be written to."
+        return 1
+    fi
+    {
+        echo '#!/bin/sh'
+        echo "$MARK"
+        printf 'script=%q\n' "$SCRIPT_DIR/run.sh"
+        echo '[ -f "$script" ] || { echo "  The toolkit was moved. Run ./run.sh --install in its new folder."; exit 1; }'
+        echo 'exec bash "$script" "$@"'
+    } > "$target"
+    chmod +x "$target"
+    echo "  Done. Type toolkit in any terminal, or for example: toolkit book.pdf"
+    echo "  (The command is $target. To remove it: toolkit --uninstall)"
+    case ":$PATH:" in
+        *":$(dirname "$target"):"*) ;;
+        *) echo "  First add this line to ~/.zshrc or ~/.bashrc and open a new terminal:"
+           echo "    export PATH=\"$(dirname "$target"):\$PATH\"" ;;
+    esac
+}
 
-echo "  Using: $PYTHON_CMD"
-echo ""
+uninstall_command() {
+    local target
+    target="$(installed_command)"
+    if [ -z "$target" ]; then
+        echo "  The command toolkit is not installed."
+        return
+    fi
+    rm "$target"
+    echo "  Removed $target. The toolkit itself is still in $SCRIPT_DIR."
+}
+
+UPDATE=""
+case "${1:-}" in
+    --update) UPDATE="yes"; shift ;;
+    --install) install_command; exit ;;
+    --uninstall) uninstall_command; exit ;;
+    -*) echo "  Usage: ./run.sh [file, folder or link]"
+        echo "         ./run.sh --update | --install | --uninstall"
+        exit 1 ;;
+esac
+
+# ─── 1. Python (only looked for when the environment has to be created) ─────
+python_ok() {
+    "$1" -c 'import sys; sys.exit(sys.version_info < (3, 10))' &> /dev/null
+}
+
+find_python() {
+    local cmd
+    for cmd in python3.14 python3.13 python3.12 python3.11 python3.10 python3; do
+        if command -v "$cmd" &> /dev/null && python_ok "$cmd"; then
+            echo "$cmd"
+            return
+        fi
+    done
+}
 
 # ─── 2. Virtual environment ─────────────────────────────────────────────────
 VENV_DIR="$SCRIPT_DIR/venv"
+VENV_PYTHON="$VENV_DIR/bin/python"
+# Recreate an environment that no longer works: its Python was removed or is too old, its
+# setup was interrupted, or the project folder was moved (its programs have the old path inside).
+if [ -d "$VENV_DIR" ]; then
+    PIP_PYTHON="$(grep -m1 -o '/.*/bin/python[0-9.]*' "$VENV_DIR/bin/pip" 2> /dev/null || true)"
+    if ! python_ok "$VENV_PYTHON" || [ ! -x "$PIP_PYTHON" ]; then
+        echo "  The environment no longer works. Recreating it…"
+        rm -rf "$VENV_DIR"
+    fi
+fi
 if [ ! -d "$VENV_DIR" ]; then
-    echo "  Creating environment (one-time setup)…"
+    PYTHON_CMD="$(find_python)"
+    if [ -z "$PYTHON_CMD" ]; then
+        echo "  Python 3.10 or newer is required (you have: $(python3 --version 2> /dev/null || echo none))."
+        echo "    • macOS:   brew install python3"
+        echo "    • Ubuntu:  sudo apt update && sudo apt install python3 python3-venv"
+        echo "    • Fedora:  sudo dnf install python3"
+        exit 1
+    fi
+    echo "  Setting things up (one time)…"
     "$PYTHON_CMD" -m venv "$VENV_DIR"
-    echo "  Done."
-    echo ""
 fi
 
 # shellcheck source=/dev/null
 source "$VENV_DIR/bin/activate"
 
 # ─── 3. Dependencies ───────────────────────────────────────────────────────
-REQ_FILE="$SCRIPT_DIR/requirements.txt"
-echo "  Installing/updating dependencies…"
-pip install --quiet --upgrade pip
-if [ -f "$REQ_FILE" ]; then
-    pip install --quiet -r "$REQ_FILE"
-else
-    pip install --quiet --upgrade yt-dlp PyMuPDF
+# Use `python -m pip` (not bare `pip`) so a stale console-script shebang
+# can never break installs.
+PIP=("$VENV_PYTHON" -m pip install --quiet --disable-pip-version-check)
+MISSING="$("$VENV_PYTHON" "$SCRIPT_DIR/check_setup.py")" || MISSING="packages"
+if [ -n "$MISSING" ]; then
+    echo "  Installing what is missing: ${MISSING}…"
+    if "${PIP[@]}" -r "$SCRIPT_DIR/requirements.txt"; then
+        echo "  Done."
+    else
+        echo "  That didn't work (no connection?). Some options may not work until the next start."
+    fi
 fi
-# Optional: for "Watch movies" (user can skip if not needed)
-pip install --quiet --upgrade mov-cli 2>/dev/null || true
-echo "  Dependencies ready."
-echo ""
+if [ -n "$UPDATE" ]; then
+    echo "  Updating yt-dlp and mov-cli…"
+    if "${PIP[@]}" --upgrade "yt-dlp[default]" mov-cli; then
+        echo "  Done."
+    else
+        echo "  The update didn't work (no connection?). Continuing with what is installed."
+    fi
+fi
+
+if [ -n "$UPDATE" ] && command -v ani-cli &> /dev/null; then
+    echo "  Updating ani-cli…"
+    if ani-cli -U > /dev/null; then
+        echo "  Done."
+    else
+        echo "  That didn't work. If it came from a package manager, update it there."
+    fi
+fi
 
 # ─── 4. FFmpeg (for video/audio downloads and some streaming) ───────────────
 install_ffmpeg() {
@@ -108,9 +207,6 @@ if ! command -v ffmpeg &> /dev/null; then
         *) echo "  Skipped. Install later if needed." ;;
     esac
     echo ""
-else
-    echo "  FFmpeg found."
-    echo ""
 fi
 
 # ─── 5. Optional: video player (for Watch movies / Watch anime) ─────────────
@@ -120,6 +216,9 @@ for p in mpv vlc iina; do
         PLAYER="$p"
         break
     fi
+done
+for app in VLC IINA; do
+    [ -d "/Applications/$app.app" ] && PLAYER="$app"
 done
 if [ -z "$PLAYER" ]; then
     echo "  No video player found (mpv, vlc, or iina)."
@@ -138,8 +237,8 @@ if ! command -v ani-cli &> /dev/null && [ ! -f "$ANI_CLI_DIR/ani-cli" ]; then
 fi
 
 # ─── 7. Run the toolkit ─────────────────────────────────────────────────────
-echo "  Starting Media & PDF Toolkit…"
-echo ""
-"$PYTHON_CMD" "$SCRIPT_DIR/main.py"
+# Use the venv interpreter explicitly so the toolkit always runs with its
+# installed dependencies, regardless of which python created the venv.
+"$VENV_PYTHON" "$SCRIPT_DIR/main.py" "$@"
 
 deactivate 2>/dev/null || true

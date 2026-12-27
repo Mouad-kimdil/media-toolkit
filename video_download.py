@@ -6,59 +6,23 @@ Supports macOS and Linux. Uses yt-dlp and FFmpeg.
 
 import os
 import re
+import shutil
 import signal
 import sys
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, SCRIPT_DIR)
+from ui import ask_folder, box, prompt, prompt_choice, section, typed_path
 
 try:
     import yt_dlp
 except ImportError:
     print("Error: yt-dlp is not installed.")
-    print("Run: pip install yt-dlp")
+    print("Run ./run.sh to install it.")
     sys.exit(1)
 
 
-# ─── UI helpers (works on macOS/Linux terminals) ─────────────────────────────
-
-def clear_line():
-    """Clear current line (for progress/status)."""
-    sys.stdout.write("\r\033[K")
-    sys.stdout.flush()
-
-
-def section(title: str) -> None:
-    """Print a section header."""
-    width = min(60, len(title) + 8)
-    line = "─" * width
-    print()
-    print(line)
-    print(f"  {title}")
-    print(line)
-
-
-def prompt(text: str, default: str = "") -> str:
-    """Prompt with optional default; returns stripped input or default."""
-    if default:
-        display = f"{text} [{default}]"
-    else:
-        display = text
-    try:
-        raw = input(f"  {display}: ").strip()
-    except EOFError:
-        return default
-    return raw if raw else default
-
-
-def prompt_choice(text: str, choices: list[str], default: str = "") -> str:
-    """Prompt until user enters one of the choices (or default). Case-insensitive."""
-    choices_lower = [c.lower() for c in choices]
-    default_lower = default.lower() if default else None
-    while True:
-        raw = prompt(text, default).strip().lower()
-        if not raw and default_lower:
-            return default
-        if raw in choices_lower:
-            return raw
-        print(f"  Please enter one of: {', '.join(choices)}")
+UPDATE_TIP = "  If this happens with every video, update the downloader: ./run.sh --update"
 
 
 # ─── Format / size helpers ──────────────────────────────────────────────────
@@ -85,64 +49,66 @@ def normalize_url(url: str) -> str:
 
 def get_download_path() -> str:
     section("Download location")
-    path = prompt("Folder to save files (full path or ~/path)", os.getcwd())
-    path = os.path.expanduser(path).strip()
-    if not path:
-        path = os.getcwd()
-    if os.path.exists(path) and os.path.isdir(path):
-        print(f"  → Using: {path}")
-        return path
-    create = prompt_choice("Folder doesn't exist. Create it?", ["y", "n"], "y")
-    if create != "y":
-        return get_download_path()
-    try:
-        os.makedirs(path, exist_ok=True)
-        print(f"  → Created and using: {path}")
-        return path
-    except Exception as e:
-        print(f"  Error creating folder: {e}")
-        return get_download_path()
+    path = None
+    while not path:
+        path = ask_folder("Folder to save files")
+    print(f"  → Using: {path}")
+    return path
 
 
 # ─── Main menu: single vs playlist ───────────────────────────────────────────
 
+def get_playlist_limit() -> int | None:
+    """How many videos of a playlist to download. None = all."""
+    while answer := prompt("How many videos from playlist? (leave empty for all)"):
+        if answer.isdecimal() and int(answer) > 0:
+            return int(answer)
+        print("  Please enter a number like 10, or nothing for all of them.")
+    return None
+
+
 def get_download_mode() -> dict:
-    """Ask user what they want: single video or playlist (all or limit)."""
+    """Ask user what they want: single video, playlist (all or limit) or several links."""
     section("What do you want to download?")
     print("  1) Single video  — one URL")
     print("  2) Playlist      — entire playlist or first N videos")
+    print("  3) Several links — paste a list, they download one after the other")
     print()
-    choice = prompt("Enter 1 or 2", "1").strip() or "1"
+    choice = prompt_choice("Enter 1, 2 or 3", ["1", "2", "3"], "1")
     if choice == "2":
-        limit_raw = prompt(
-            "How many videos from playlist? (leave empty for all)",
-            ""
-        ).strip()
-        limit = None
-        if limit_raw:
-            try:
-                limit = int(limit_raw)
-                if limit < 1:
-                    limit = None
-            except ValueError:
-                pass
-        return {"mode": "playlist", "playlist_limit": limit}
-    return {"mode": "single"}
+        return {"mode": "playlist", "playlist_limit": get_playlist_limit()}
+    return {"mode": "several" if choice == "3" else "single"}
 
 
 # ─── URL ────────────────────────────────────────────────────────────────────
 
-def get_url(mode: str) -> str:
+def get_url() -> str:
+    """The link to download, or nothing to cancel."""
     section("Video or playlist URL")
-    url = prompt(
-        "Paste the link (YouTube, Vimeo, etc.)",
-        ""
-    ).strip()
-    url = normalize_url(url)
-    if not url:
-        print("  URL is required.")
-        return get_url(mode)
-    return url
+    return normalize_url(prompt("Paste the link (YouTube, Vimeo, etc.; Enter = cancel)"))
+
+
+def links_in(text: str) -> list[str]:
+    """The links in a text, or in a text file if it is the path of one."""
+    path = typed_path(text)
+    if path.lower().endswith(".txt") and os.path.isfile(path):
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
+            text = f.read()
+    return [normalize_url(word) for word in re.split(r"[\s,]+", text) if "." in word]
+
+
+def get_urls() -> list[str]:
+    """Several links, without repeats. Nothing = cancel."""
+    section("Video links")
+    print("  Paste your links, one per line. A text file with links works too.")
+    print("  Press Enter on an empty line to start.")
+    urls: dict[str, None] = {}
+    while answer := prompt(f"Link {len(urls) + 1}"):
+        found = links_in(answer)
+        if not found:
+            print("  That's not a link.")
+        urls.update(dict.fromkeys(found))
+    return list(urls)
 
 
 # ─── Format: video (mp4) or audio (mp3) ──────────────────────────────────────
@@ -154,12 +120,26 @@ def get_format_choice() -> str:
     return prompt_choice("Format (mp4 or mp3)", ["mp4", "mp3"], "mp4")
 
 
-# ─── Quality selection (for single video, video format) ──────────────────────
+# ─── Quality selection ──────────────────────────────────────────────────────
 
-def get_video_info(url: str, playlist_limit=None):
-    opts = {"quiet": True, "no_warnings": True}
-    if playlist_limit:
-        opts["playlistend"] = playlist_limit
+def js_runtimes() -> dict:
+    """Installed JavaScript runtimes. yt-dlp needs one to see every YouTube format."""
+    return {name: {} for name in ("deno", "node", "bun") if shutil.which(name)}
+
+
+def base_opts() -> dict:
+    """Options for every yt-dlp call."""
+    return {"js_runtimes": js_runtimes()} if js_runtimes() else {}
+
+
+def get_video_info(url: str, playlist: bool = False, playlist_limit=None):
+    opts = {**base_opts(), "quiet": True, "no_warnings": True}
+    if playlist:
+        opts["extract_flat"] = "in_playlist"  # only list the videos, details come later
+        if playlist_limit:
+            opts["playlistend"] = playlist_limit
+    else:
+        opts["noplaylist"] = True
     with yt_dlp.YoutubeDL(opts) as ydl:
         try:
             return ydl.extract_info(url, download=False)
@@ -174,46 +154,47 @@ def get_video_info(url: str, playlist_limit=None):
             return None
 
 
-def choose_quality(formats, want_audio_only=False):
-    if want_audio_only:
-        filtered = [f for f in formats if f.get("vcodec") == "none" and f.get("acodec") != "none"]
-    else:
-        filtered = [f for f in formats if f.get("vcodec") != "none"]
-    if not filtered:
+def quality_options(formats: list[dict]) -> list[dict]:
+    """One format per resolution, best first. yt-dlp lists formats from worst to best."""
+    best = {}
+    for f in formats:
+        if f.get("vcodec") != "none":
+            best[f.get("height") or f["format_id"]] = f
+    return sorted(best.values(), key=lambda f: f.get("height") or 0, reverse=True)
+
+
+def choose_quality(formats: list[dict]) -> str:
+    """Return the chosen format id, or "best"."""
+    options = quality_options(formats)
+    if len(options) < 2:
         return "best"
-    section("Choose quality (single video)")
+    section("Choose quality")
+    for i, f in enumerate(options, 1):
+        name = f"{f['height']}p" if f.get("height") else f.get("format_note") or f["format_id"]
+        fps = f" {f['fps']:.0f}fps" if f.get("fps") else ""
+        print(f"  {i}) {name}{fps} — {format_filesize(f.get('filesize') or f.get('filesize_approx'))}")
     print()
-    for i, f in enumerate(filtered):
-        size = format_filesize(f.get("filesize") or f.get("filesize_approx"))
-        note = f.get("format_note") or ""
-        res = f.get("resolution") or ""
-        fps = f.get("fps")
-        fps_str = f" {fps}fps" if fps else ""
-        ext = f.get("ext", "?")
-        print(f"  {i + 1}) {note or res or ext} — {ext} — {size}{fps_str}")
-    print()
-    default_choice = "1"
-    while True:
-        raw = prompt("Number of your choice", default_choice).strip() or default_choice
-        try:
-            idx = int(raw)
-            if 1 <= idx <= len(filtered):
-                return filtered[idx - 1]["format_id"]
-        except ValueError:
-            pass
-        print("  Invalid number. Try again.")
+    choice = prompt_choice("Number of your choice (1 = best)", [str(i) for i in range(1, len(options) + 1)], "1")
+    return options[int(choice) - 1]["format_id"]
+
+
+def choose_max_height(what: str = "whole playlist") -> int | None:
+    """Highest resolution to download for many videos. None = no limit."""
+    section(f"Choose quality ({what})")
+    print("  1) Best available (files can be very large)")
+    print("  2) Up to 1080p")
+    print("  3) Up to 720p")
+    print("  4) Up to 480p")
+    choice = prompt_choice("Choose 1–4", ["1", "2", "3", "4"], "2")
+    return {"1": None, "2": 1080, "3": 720, "4": 480}[choice]
 
 
 # ─── Build yt-dlp options ───────────────────────────────────────────────────
 
-def build_single_video_opts(info, download_path: str, fmt: str, format_id: str):
-    base = {
-        "outtmpl": os.path.join(download_path, "%(title)s.%(ext)s"),
-        "ignoreerrors": True,
-    }
+def format_opts(fmt: str, video: str = "bestvideo*") -> dict:
+    """Options that produce an mp3, or an mp4 from the given video format plus the best audio."""
     if fmt == "mp3":
         return {
-            **base,
             "format": "bestaudio/best",
             "postprocessors": [{
                 "key": "FFmpegExtractAudio",
@@ -221,50 +202,76 @@ def build_single_video_opts(info, download_path: str, fmt: str, format_id: str):
                 "preferredquality": "192",
             }],
         }
-    if format_id == "best":
-        return {**base, "format": "best[ext=mp4]/best"}
-    selected = next((f for f in info["formats"] if f["format_id"] == format_id), None)
-    if selected and selected.get("vcodec") != "none" and selected.get("acodec") == "none":
-        return {
-            **base,
-            "format": f"{format_id}+bestaudio/best",
-            "merge_output_format": "mp4",
-        }
-    return {**base, "format": format_id}
+    # m4a audio first: other kinds don't play everywhere inside an mp4
+    return {
+        "format": f"{video}+bestaudio[ext=m4a]/{video}+bestaudio/{video}/best",
+        "merge_output_format": "mp4",
+    }
 
 
-def build_playlist_opts(download_path: str, fmt: str, playlist_limit=None):
-    outtmpl = os.path.join(download_path, "%(playlist_index)02d - %(title)s.%(ext)s")
-    opts = {
-        "outtmpl": outtmpl,
+def build_single_video_opts(info: dict, download_path: str, fmt: str, format_id: str) -> dict:
+    base = {
+        **base_opts(),
+        "outtmpl": os.path.join(download_path, "%(title)s.%(ext)s"),
         "ignoreerrors": True,
+        "noplaylist": True,
+    }
+    if fmt == "mp4" and format_id != "best":
+        selected = next((f for f in info.get("formats") or [] if f["format_id"] == format_id), {})
+        if selected.get("acodec") != "none":  # already has sound
+            return {**base, "format": format_id}
+        return {**base, **format_opts(fmt, format_id)}
+    return {**base, **format_opts(fmt)}
+
+
+def build_playlist_opts(download_path: str, fmt: str, playlist_limit=None, max_height=None) -> dict:
+    opts = {
+        **base_opts(),
+        "outtmpl": os.path.join(download_path, "%(playlist_index)02d - %(title)s.%(ext)s"),
+        "ignoreerrors": True,
+        **format_opts(fmt, f"bestvideo*[height<={max_height}]" if max_height else "bestvideo*"),
     }
     if playlist_limit:
         opts["playlistend"] = playlist_limit
-    if fmt == "mp3":
-        opts["format"] = "bestaudio/best"
-        opts["postprocessors"] = [{
-            "key": "FFmpegExtractAudio",
-            "preferredcodec": "mp3",
-            "preferredquality": "192",
-        }]
-    else:
-        opts["format"] = "best[ext=mp4]/best"
     return opts
 
 
 # ─── Run download ───────────────────────────────────────────────────────────
 
 def run_download(url: str, opts: dict) -> bool:
+    """Return True only if everything was downloaded."""
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
-            ydl.download([url])
-        return True
-    except KeyboardInterrupt:
-        return False
+            return ydl.download([url]) == 0
     except Exception as e:
         print(f"  Error: {e}")
         return False
+
+
+def download_several(urls: list[str], download_path: str, fmt: str, max_height: int | None) -> None:
+    failed, titles = [], set()
+    for number, url in enumerate(urls, 1):
+        print(f"\n  [{number}/{len(urls)}] {url}")
+        info = get_video_info(url)
+        if not info:
+            failed.append((url, "see the error above"))
+            continue
+        if info.get("_type") == "playlist":
+            failed.append((url, "a playlist, choose 2) Playlist for it"))
+            continue
+        # two different videos can have the same title
+        name = "%(title)s [%(id)s].%(ext)s" if info.get("title") in titles else "%(title)s.%(ext)s"
+        titles.add(info.get("title"))
+        opts = {**build_playlist_opts(download_path, fmt, max_height=max_height),
+                "outtmpl": os.path.join(download_path, name), "noplaylist": True}
+        if not run_download(url, opts):
+            failed.append((url, "see the error above"))
+    print(f"\n  Downloaded {len(urls) - len(failed)} of {len(urls)}. Files saved to: {download_path}")
+    if failed:
+        print("  Not downloaded:")
+        for url, reason in failed:
+            print(f"    {url}  ({reason})")
+        print(UPDATE_TIP)
 
 
 def signal_handler(sig, frame):
@@ -278,17 +285,29 @@ def main():
     signal.signal(signal.SIGINT, signal_handler)
 
     print()
-    print("  ╭──────────────────────────────────────────╮")
-    print("  │       Video Downloader                  │")
-    print("  │  Single video or playlist • MP4 or MP3  │")
-    print("  ╰──────────────────────────────────────────╯")
+    print(box(("Video Downloader", "Videos, playlists or a list of links • MP4 or MP3")))
 
-    mode_info = get_download_mode()
-    url = get_url(mode_info["mode"])
+    urls = [url for text in sys.argv[1:] for url in links_in(text)]  # given after the command
+    if urls:
+        mode_info = {"mode": "several" if len(urls) > 1 else "single"}
+    else:
+        mode_info = get_download_mode()
+        urls = get_urls() if mode_info["mode"] == "several" else [u for u in [get_url()] if u]
+    if not urls:
+        print("  Cancelled.")
+        return
+    url = urls[0]
     fmt = get_format_choice()
+    max_height = None
+    if mode_info["mode"] != "single" and fmt == "mp4":
+        max_height = choose_max_height("whole playlist" if mode_info["mode"] == "playlist" else "all videos")
     download_path = get_download_path()
+    if mode_info["mode"] == "several":
+        section("Download")
+        download_several(urls, download_path, fmt, max_height)
+        return
 
-    section("Confirm & download")
+    section("Download")
     print(f"  URL:    {url}")
     print(f"  Mode:   {mode_info['mode']}")
     if mode_info.get("playlist_limit"):
@@ -299,30 +318,42 @@ def main():
 
     if mode_info["mode"] == "playlist":
         print("  Fetching playlist info…")
-        info = get_video_info(url, mode_info.get("playlist_limit"))
+        info = get_video_info(url, playlist=True, playlist_limit=mode_info.get("playlist_limit"))
         if not info:
+            print(UPDATE_TIP)
             return
         entries = [e for e in (info.get("entries") or []) if e]
+        if not entries:
+            print("  No videos found. If you pasted a single video link, choose 1) Single video.")
+            return
         print(f"  Found {len(entries)} video(s). Starting download…")
-        opts = build_playlist_opts(download_path, fmt, mode_info.get("playlist_limit"))
-        ok = run_download(url, opts)
-        if ok:
+        opts = build_playlist_opts(download_path, fmt, mode_info.get("playlist_limit"), max_height)
+        if run_download(url, opts):
             print("  Done. Files saved to:", download_path)
+        else:
+            print("  Some videos could not be downloaded (see the errors above).")
+            print("  The others are in:", download_path)
         return
 
     # Single video
     print("  Fetching video info…")
     info = get_video_info(url)
     if not info:
+        print(UPDATE_TIP)
+        return
+    if info.get("_type") == "playlist":
+        print("  That link is a playlist. Run this again and choose 2) Playlist.")
         return
     format_id = "best"
     if fmt == "mp4" and info.get("formats"):
-        format_id = choose_quality(info["formats"], want_audio_only=False)
+        format_id = choose_quality(info["formats"])
     opts = build_single_video_opts(info, download_path, fmt, format_id)
     print("  Downloading…")
-    ok = run_download(url, opts)
-    if ok:
+    if run_download(url, opts):
         print("  Done. File saved to:", download_path)
+    else:
+        print("  The download failed (see the error above).")
+        print(UPDATE_TIP)
 
 
 if __name__ == "__main__":

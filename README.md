@@ -1,6 +1,6 @@
 # Media & PDF Toolkit
 
-A single entry point to **watch movies/series**, **watch anime**, **download videos** (YouTube, etc.), and **work with PDFs** (extract text or convert to dark mode). No programming knowledge needed—run one script and follow the menu.
+A single entry point to **watch movies/series** and **anime** with Arabic subtitles, **download videos** (YouTube, etc.), and **work with PDFs** (text, dark mode, searchable scans, EPUB). No programming knowledge needed—run one script and follow the menu.
 
 **Platforms:** macOS, Linux
 
@@ -13,16 +13,43 @@ chmod +x run.sh
 ./run.sh
 ```
 
-On first run, the script creates a virtual environment, installs dependencies, and checks for FFmpeg and a video player. Then you get the main menu:
+On first run, the script creates a virtual environment, installs dependencies, and checks for FFmpeg and a video player. After that it starts right away and only installs something if it is missing. Then you get the main menu:
 
 | # | Option | Description |
 |---|--------|-------------|
-| 1 | Watch movies / series | Search by name → stream or download (mov-cli) |
-| 2 | Watch anime | Search by name → pick episode → stream or download (ani-cli) |
-| 3 | Download videos | Paste URL → single or playlist → MP4/MP3 (yt-dlp) |
+| 1 | Watch movies / series | Search by name → pick a source → watch or download with Arabic subtitles |
+| 2 | Watch anime | Same, with every aired episode; also uses ani-cli |
+| 3 | Download videos | Paste one link, a playlist or a list of links → MP4/MP3 (yt-dlp) |
 | 4 | Convert PDF to text | Extract all text to a `.txt` file |
 | 5 | Convert PDF to dark | Create a dark-mode version of a PDF |
+| 6 | Make scans searchable | Search and copy the text of a scanned PDF |
+| 7 | Convert PDF to EPUB | A book for your phone or e-reader, with text that fits the screen |
+| 8 | Subtitles for your video | Arabic subtitles for a video file, or a folder of episodes, that you already have |
+| 9 | Subtitle look | Choose the size, letters and background once, for every video |
+| c | Continue | Go on with the last movie or episode, where you stopped it (shown once you have watched something) |
+| h | Watched | Everything you watched, to go on with any of it |
 | q | Quit | Exit |
+
+### Start it from anywhere
+
+Run this once:
+
+```bash
+./run.sh --install
+```
+
+Now `toolkit` works in any terminal, and it can go straight to something:
+
+| Command | What it does |
+|---------|--------------|
+| `toolkit` | The menu |
+| `toolkit book.pdf` | Choose what to do with that PDF |
+| `toolkit ~/Books` | The same for a whole folder of PDFs |
+| `toolkit film.mkv` | Arabic subtitles for that video, then play it |
+| `toolkit "https://…"` | Download that video (keep the quotes; several links work too) |
+| `toolkit c` or `toolkit 2` | Go straight to an option of the menu |
+
+`toolkit --uninstall` removes the command again.
 
 After any tool finishes, you’re asked **“Do something else? (y/n)”** so you can run another without restarting.
 
@@ -32,11 +59,12 @@ After any tool finishes, you’re asked **“Do something else? (y/n)”** so yo
 
 | Requirement | Used for | How to get it |
 |-------------|----------|----------------|
-| **Python 3.8+** | Everything | Pre-installed on most systems; script shows install hints if missing |
+| **Python 3.10+** | Everything | `brew install python3` or your distro's package; macOS's built-in 3.9 is too old |
 | **FFmpeg** | Video downloads, MP3, some streaming | Script can install it; or `brew install ffmpeg` / `sudo apt install ffmpeg` |
-| **Video player** (VLC, IINA, or mpv) | Watch movies, Watch anime | Script can install VLC or mpv; or install manually (see below) |
-| **mov-cli** | Watch movies / series | Installed automatically by `run.sh` when possible |
-| **ani-cli** | Watch anime | You install once (see [Installing ani-cli](#installing-ani-cli)) |
+| **Video player** (mpv, VLC or IINA) | Watch movies, Watch anime | The toolkit offers to install one; or see below |
+| **aria2** | Downloading anime | The toolkit offers to install it; or `brew install aria2` / `sudo apt install aria2` |
+| **mov-cli** | Movies / series from your own sources | Installed by `run.sh` |
+| **ani-cli** | One of the anime sources | Optional (see [Installing ani-cli](#installing-ani-cli)) |
 
 You do **not** need to use `pip` or know Python; `./run.sh` handles the environment.
 
@@ -44,7 +72,7 @@ You do **not** need to use `pip` or know Python; `./run.sh` handles the environm
 
 ## Installing ani-cli (for Watch anime)
 
-ani-cli is a separate program. Install it once so option **2) Watch anime** works.
+ani-cli is a separate program and one of the sources for option **2) Watch anime**.
 
 **macOS (Homebrew):**
 ```bash
@@ -65,55 +93,108 @@ See `tools/README.md` for details.
 
 ## Video player (for movies & anime)
 
-The toolkit prefers **VLC**, then **IINA**, then **mpv** (same order on macOS and Linux). Install at least one:
+**mpv** plays every source. ani-cli also works with **IINA**, but not with VLC, which most of its sites refuse. VLC can play your own files.
 
-- **macOS:** `brew install --cask vlc` or `brew install --cask iina` or `brew install mpv`
-- **Ubuntu/Debian:** `sudo apt install vlc` or `sudo apt install mpv`
-- **Fedora:** `sudo dnf install vlc` or `sudo dnf install mpv`
+- **macOS:** `brew install mpv`
+- **Ubuntu/Debian:** `sudo apt install mpv`
+- **Fedora:** `sudo dnf install mpv`
 
-If none is found, the script will offer to install VLC or mpv for you.
+If none is found, the toolkit offers to install one for you.
 
 ---
 
 ## Usage
 
-### 1) Watch movies / series
+### 1) Movies / series and 2) Anime
 
-1. Choose **1) Watch movies / series**.
-2. Enter a **movie or series name**.
-3. Optionally **open in browser** for Arabic subtitles or more sources (opens a Google search; then you return to the main menu).
-4. Otherwise choose **Watch now** (stream) or **Download**.
-5. If downloading, choose a folder. mov-cli opens—follow its prompts to pick and play or download.
+1. Type a name and pick the title. Every aired episode is listed.
+2. Choose to **watch**, **download**, **save only the Arabic subtitles** (for a video you already have), or **search in the browser**. Ranges such as `1-3` work for downloads and subtitles.
+3. Pick a source. They are all searched at once:
 
-### 2) Watch anime
+| Source | What it has |
+|--------|-------------|
+| **This computer** | Matching files in `Movies`, `Videos` and `Downloads` |
+| **YouTube** | Full-length films and episodes, including official anime channels (✓ = verified channel) |
+| **Internet Archive** | Public feature films, mostly classics |
+| **Official services** | Netflix, Crunchyroll, Shahid… that have it in your country, opened in the browser |
+| **ani-cli** | Anime (if it lists several results, pick the matching one). If it finds nothing because it is old, the toolkit offers to update it |
+| **mov-cli** | Only shown once you add a [source plugin](https://github.com/mov-cli/mov-cli/wiki#plugins), for example for your own Jellyfin or Plex server |
+| **Paste a link** | Any page yt-dlp supports, or a direct video address |
 
-1. Choose **2) Watch anime**.
-2. Have **ani-cli** and a **video player** installed (see above).
-3. Choose stream or download, then enter an **anime name**.
-4. Optionally **open in browser** for Arabic subtitles or more episodes (Google search; then back to main menu).
-5. Pick **quality** and **subtitle preference** (Arabic/English when the stream offers multiple tracks).
-6. Choose **episode** (list is shown). ani-cli then runs—pick source if prompted.
+Your country is asked once and kept in `~/.config/media-toolkit/settings.json`.
 
-**Tip:** If you see only a few episodes for a title, run `ani-cli -U` (or `sudo ani-cli -U` on Linux) to update.
+### Arabic subtitles
+
+They load by themselves, using the first of these that exists:
+
+1. Arabic subtitles made by people (from the video itself or from OpenSubtitles).
+2. English subtitles **translated into Arabic on your computer**. The first time, this downloads a translator of about 130 MB. It works without any limit, and these subtitles start with “ترجمة آلية”.
+3. Arabic captions generated by the video site.
+
+Only the episode you play is looked up, and everything is kept in `~/.cache/media-toolkit`, so the free subtitle service's limits are hard to reach. In mpv, `j` switches between versions and `z` / `Shift+z` shifts the timing.
 
 ### 3) Download videos
 
 1. Choose **3) Download videos**.
-2. Choose **single video** or **playlist** (with optional limit).
-3. Paste the **URL** (YouTube, Vimeo, etc.).
-4. Choose **MP4** or **MP3** and the **save folder**.
-5. For a single video, pick quality; then the download runs.
+2. Choose **single video**, **playlist** (with optional limit) or **several links**.
+3. Paste the **URL** (YouTube, Vimeo, etc.). For several, paste one per line, or give a text file with the links; if one fails, the others still download.
+4. Choose **MP4** or **MP3**, the quality for a playlist or list, and the **save folder** (default: `~/Downloads`).
+5. For a single video, pick the quality (1 = best); then the download runs.
+
+### PDFs: one file or a whole folder
+
+Options 4 to 7 accept a **PDF** or a **folder of PDFs** (type it, or drag it into the terminal). For a folder you answer the questions once. Files that were already converted are skipped, so you can stop with Ctrl+C and go on later, and one damaged file doesn't stop the others.
 
 ### 4) Convert PDF to text
 
 1. Choose **4) Convert PDF to text**.
-2. Enter the **PDF path** and where to save the `.txt` file (or press Enter to use the same folder as the PDF).
+2. Enter the **PDF path** and where to save the `.txt` file (or press Enter to use the same folder as the PDF). An existing file is never replaced without asking, and a locked PDF asks for its password.
+3. If the PDF is a **scanned book**, choose its language (Arabic, English or French). The pages are read on your computer with [Tesseract](https://github.com/tesseract-ocr/tesseract), about 1–2 seconds per page. Ctrl+C stops and keeps what was read.
+
+Arabic text is saved in the right reading order, with normal letters that you can search for. Limits: text recognition makes some mistakes, and Arabic scans with several columns can come out with the columns mixed.
 
 ### 5) Convert PDF to dark mode
 
 1. Choose **5) Convert PDF to dark**.
 2. Enter the **PDF path** and the **output path** (or Enter for default `*_dark.pdf` next to the original).
-3. Optionally set **brightness** and **contrast**, then run the conversion.
+3. Your browser opens with a page of **your PDF in four looks**: dark gray, black, warm and night blue. **Click the one you like** and the whole PDF gets it. (You can also type its number in the terminal.)
+
+Text stays sharp and searchable, photos keep their colours, and scanned pages lose their yellow paper. The page with the pictures is served by your own computer; your PDF is not uploaded anywhere.
+
+### 6) Make scans searchable
+
+1. Choose **6) Make scans searchable**, enter the PDF and choose its language.
+2. Say yes to **“Make the pages dark too?”** if you want both at once.
+
+The new `*_searchable.pdf` looks exactly like the original, with invisible text over the words in the pictures, so searching, selecting and copying work, also in Arabic.
+
+### 7) Convert PDF to EPUB
+
+Choose **7) Convert PDF to EPUB** and enter the PDF. The new `.epub` opens in Apple Books, Google Play Books, Kindle (with “Send to Kindle”) and other readers, where you can change the size of the text.
+
+- Lines become paragraphs again, and page numbers and running titles are left out.
+- The chapters come from the PDF's own table of contents, or from its biggest headings.
+- Photos, diagrams and tables with lines are kept as pictures, and programs keep their layout.
+- Arabic books open from right to left. Scanned books are read first, like in option 4 (their pictures are not kept).
+
+A PDF doesn't say what is a heading or a paragraph, so this is recognised by size and position. Books and articles work well; magazines and brochures come out less tidy.
+
+### 8) Subtitles for your video
+
+1. Choose **8) Subtitles for your video** and give a video, or a folder with episodes.
+2. Confirm which film or series it is. It is guessed from the file name (once per series for a folder).
+
+The subtitles are saved next to the video as `name.ar.srt`, where players find them by themselves. They come from the first of these that works:
+
+1. Arabic subtitles that are already in the video.
+2. Arabic subtitles made by people, **moved to fit your file**. Subtitles are often made for another release and are seconds off. The toolkit compares them with the English subtitles in your video, or with the sound, and leaves out those of another film.
+3. English subtitles (in the video or found online), translated on your computer.
+
+If the timing can't be checked, it says so. Subtitles stored as pictures (some Blu-ray and DVD copies) can't be translated.
+
+### 9) Subtitle look
+
+Choose **9) Subtitle look** and click the size, the letters and the background you like. The pictures are drawn by the real player, over a dark and a bright scene. From then on every video uses that look, in mpv, VLC and IINA. Choose 9 again to change it or to go back to the player's own look.
 
 ---
 
@@ -121,15 +202,33 @@ If none is found, the script will offer to install VLC or mpv for you.
 
 | Item | Purpose |
 |------|---------|
-| **run.sh** | Single entry: sets up venv, deps, FFmpeg check; runs the toolkit. |
+| **run.sh** | Single entry: sets up venv, deps, FFmpeg check; runs the toolkit. `--install` adds the command `toolkit`. |
+| **check_setup.py** | Tells `run.sh` which packages are missing. |
 | **main.py** | Main menu and “Do something else?” loop. |
-| **movies.py** | Movies & series (mov-cli). |
-| **anime.py** | Anime (ani-cli + AniList search). |
+| **movies.py**, **anime.py** | Movies & series (with mov-cli), anime (with ani-cli). |
+| **continue_watching.py**, **history.py** | Continue where you stopped, and the list of what you watched (kept only on this computer). |
+| **position.py**, **position.lua** | Ask the player where it was stopped. |
+| **watch.py**, **picker.py** | The steps and menus both share. |
+| **sources.py** | Finds where a title can be watched. |
+| **arabic_subs.py** | Title and episode lists, Arabic subtitles. |
+| **video_subtitles.py**, **sync.py** | Arabic subtitles for your own files, and fitting their timing. |
+| **choose_look.py**, **subtitle_look.py** | Choosing how subtitles look, and telling the players. |
+| **translate.py** | Offline English → Arabic subtitle translation. |
+| **players.py**, **player_shim.py** | Find players and start them with the subtitles. |
 | **video_download.py** | Video/playlist download (yt-dlp). |
 | **pdf_to_text.py** | PDF → text. |
+| **right_to_left.py** | Puts Arabic text from a PDF in reading order. |
+| **scans.py** | Reads scanned pages with Tesseract. |
+| **searchable_pdf.py**, **text_layer.py**, **invisible.ttf** | Scanned PDF → searchable PDF. The empty font comes from Tesseract (Apache 2.0). |
+| **pdf_files.py** | Shared by the PDF tools: choose files and folders, save the results. |
+| **downloads.py** | One-time downloads (translator, scan languages). |
 | **pdf_dark_mode.py** | PDF → dark mode. |
+| **pdf_to_epub.py**, **epub.py** | PDF → EPUB. |
+| **picture_menu.py** | The page where you click a picture to choose. |
+| **settings.py** | Remembers small choices, such as the last look. |
 | **ui.py** | Shared CLI helpers (prompts, sections). |
 | **tools/** | Optional: put ani-cli here (see `tools/README.md`). |
+| **tests/** | Offline tests: `venv/bin/python -m unittest discover tests` |
 
 ---
 
@@ -137,15 +236,17 @@ If none is found, the script will offer to install VLC or mpv for you.
 
 | Issue | What to do |
 |-------|------------|
-| **“Python 3 is required”** | Install Python 3.8+ (`brew install python3` or your distro’s package). |
-| **“mov-cli is not installed”** | Run `./run.sh` again (it tries to install mov-cli), or `pip install mov-cli` inside the project’s venv. |
+| **“Python 3.10 or newer is required”** | `brew install python3` or your distro’s package. |
+| **A title only shows official services, or nothing** | No free source has it. Use one of those services, paste a link, or play your own file with the saved subtitles. |
+| **Subtitles are out of sync** | In mpv: `j` for another version, `z` / `Shift+z` to shift the timing. In VLC: `g` / `h`. |
 | **“ani-cli is not installed”** | Install ani-cli (see [Installing ani-cli](#installing-ani-cli)). |
-| **“No video player found”** | Install VLC, IINA, or mpv (see [Video player](#video-player-for-movies--anime)). |
+| **“No video player found”** | Install mpv (see [Video player](#video-player-for-movies--anime)). |
 | **“FFmpeg not found”** | Say yes when the script offers to install it, or install manually. |
 | **Permission denied on run.sh** | Run `chmod +x run.sh`, then `./run.sh`. |
+| **Downloads that used to work now fail**, **ani-cli says “No results found!”** | Sites change often. Get the newest yt-dlp and ani-cli with `./run.sh --update`. |
 | **Unsupported URL / download fails** | Check the link in a browser; the site may not be supported or may be region-locked. |
 | **PDF conversion error** | Ensure the path is correct and the file is a valid PDF. |
-| **Blue screen when playing (mpv)** | The toolkit prefers VLC/IINA when available. Install VLC or IINA and run again. |
+| **Sound but a plain blue picture (mpv)** | The graphics can't run a filter that mpv was told to use. The toolkit avoids this on Intel Macs. To fix mpv itself, remove `profile=gpu-hq` and the `ewa_…` lines from `~/.config/mpv/mpv.conf`. |
 
 ---
 
