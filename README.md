@@ -1,15 +1,27 @@
 # Media & PDF Toolkit
 
-A single entry point to **watch movies/series** and **anime** with Arabic subtitles, **download videos** (YouTube, etc.), and **work with PDFs** (text, dark mode, searchable scans, EPUB). No programming knowledge needed—run one script and follow the menu.
+[![Tests](https://github.com/Mouad-kimdil/media-toolkit/actions/workflows/tests.yml/badge.svg)](https://github.com/Mouad-kimdil/media-toolkit/actions/workflows/tests.yml)
 
-**Platforms:** macOS, Linux
+Watch movies, series and anime **with Arabic subtitles**, download videos, and make PDFs nicer to read. One command, a simple menu, no programming knowledge needed. For macOS and Linux.
+
+![Searching for a film, choosing where to watch it, and the film with Arabic subtitles](docs/demo.gif)
+
+- **Arabic subtitles** made by people if they exist, otherwise translated from English on your own computer.
+- **Goes on where you stopped**, tells you about new episodes, and skips the opening songs of anime.
+- **Your PDFs in dark mode**, as text, searchable, or as an e-book. Scanned and Arabic books work too.
+- **No account needed.** Your files and what you watched stay on your computer.
+
+| Click the dark look you like | Choose how subtitles look |
+|---|---|
+| ![A page of a book in four dark looks](docs/dark-mode.png) | ![Arabic subtitles with four backgrounds](docs/subtitle-look.png) |
 
 ---
 
 ## Quick start
 
 ```bash
-chmod +x run.sh
+git clone https://github.com/Mouad-kimdil/media-toolkit.git
+cd media-toolkit
 ./run.sh
 ```
 
@@ -26,6 +38,8 @@ On first run, the script creates a virtual environment, installs dependencies, a
 | 7 | Convert PDF to EPUB | A book for your phone or e-reader, with text that fits the screen |
 | 8 | Subtitles for your video | Arabic subtitles for a video file, or a folder of episodes, that you already have |
 | 9 | Subtitle look | Choose the size, letters and background once, for every video |
+| 0 | Check-up | Try everything the toolkit needs, and fix what is broken |
+| l | My list | Series you follow. This line tells you when a new episode is out |
 | c | Continue | Go on with the last movie or episode, where you stopped it (shown once you have watched something) |
 | h | Watched | Everything you watched, to go on with any of it |
 | q | Quit | Exit |
@@ -48,6 +62,8 @@ Now `toolkit` works in any terminal, and it can go straight to something:
 | `toolkit film.mkv` | Arabic subtitles for that video, then play it |
 | `toolkit "https://…"` | Download that video (keep the quotes; several links work too) |
 | `toolkit c` or `toolkit 2` | Go straight to an option of the menu |
+| `toolkit --check` | Find out what is broken, and fix it |
+| `toolkit --update` | Get the newest version of the toolkit and of the programs it uses |
 
 `toolkit --uninstall` removes the command again.
 
@@ -133,6 +149,22 @@ They load by themselves, using the first of these that exists:
 
 Only the episode you play is looked up, and everything is kept in `~/.cache/media-toolkit`, so the free subtitle service's limits are hard to reach. In mpv, `j` switches between versions and `z` / `Shift+z` shifts the timing.
 
+### My list and new episodes
+
+After you pick a series or an anime, choose **5) Put it on my list**. The menu then tells you when a new episode is out, and whether it has Arabic subtitles yet:
+
+```
+l) My list      Frieren: episode 5 is new, Arabic subtitles ready
+```
+
+Choose **l** to watch it, to see when the next episodes come, or to add and remove series. Anime that hasn't started yet can be added too. The toolkit looks for news when you open the menu, at most every three hours.
+
+### Skipping the songs of anime
+
+The opening and ending songs are skipped by themselves, in mpv and IINA, from every source. Press `k` right after to go back and hear the song. In a first episode the names often run over the story, so there you get “k = skip the opening” instead.
+
+To be asked every time, or to never skip, choose **6) Skip the opening and ending songs** after picking an anime. The times come from [AniSkip](https://aniskip.com), where people collect them, so some episodes don't have any.
+
 ### 3) Download videos
 
 1. Choose **3) Download videos**.
@@ -196,6 +228,10 @@ If the timing can't be checked, it says so. Subtitles stored as pictures (some B
 
 Choose **9) Subtitle look** and click the size, the letters and the background you like. The pictures are drawn by the real player, over a dark and a bright scene. From then on every video uses that look, in mpv, VLC and IINA. Choose 9 again to change it or to go back to the player's own look.
 
+### 0) Check-up
+
+Choose **0) Check-up**, or type `toolkit --check`, when something doesn't work. It tries everything for real in a few seconds: plays a test picture in mpv, finds an episode with ani-cli, opens a YouTube video, and asks for subtitles. For each problem it says what to do, and offers to do it for you.
+
 ---
 
 ## Project structure
@@ -204,9 +240,12 @@ Choose **9) Subtitle look** and click the size, the letters and the background y
 |------|---------|
 | **run.sh** | Single entry: sets up venv, deps, FFmpeg check; runs the toolkit. `--install` adds the command `toolkit`. |
 | **check_setup.py** | Tells `run.sh` which packages are missing. |
+| **check_up.py** | Tries everything, and offers to fix what is broken. |
 | **main.py** | Main menu and “Do something else?” loop. |
 | **movies.py**, **anime.py** | Movies & series (with mov-cli), anime (with ani-cli). |
 | **continue_watching.py**, **history.py** | Continue where you stopped, and the list of what you watched (kept only on this computer). |
+| **my_list.py**, **following.py** | The series you follow, and finding their new episodes. |
+| **skip_songs.py**, **skip.lua** | Skip the opening and ending songs of anime. |
 | **position.py**, **position.lua** | Ask the player where it was stopped. |
 | **watch.py**, **picker.py** | The steps and menus both share. |
 | **sources.py** | Finds where a title can be watched. |
@@ -228,11 +267,14 @@ Choose **9) Subtitle look** and click the size, the letters and the background y
 | **settings.py** | Remembers small choices, such as the last look. |
 | **ui.py** | Shared CLI helpers (prompts, sections). |
 | **tools/** | Optional: put ani-cli here (see `tools/README.md`). |
-| **tests/** | Offline tests: `venv/bin/python -m unittest discover tests` |
+| **tests/** | Offline tests: `venv/bin/python -m unittest discover tests`. GitHub runs them on Linux and Mac after every push. |
+| **docs/** | The pictures on this page. |
 
 ---
 
 ## Troubleshooting
+
+First try `toolkit --check` (or `./run.sh --check`): it finds most of these by itself.
 
 | Issue | What to do |
 |-------|------------|
@@ -242,8 +284,9 @@ Choose **9) Subtitle look** and click the size, the letters and the background y
 | **“ani-cli is not installed”** | Install ani-cli (see [Installing ani-cli](#installing-ani-cli)). |
 | **“No video player found”** | Install mpv (see [Video player](#video-player-for-movies--anime)). |
 | **“FFmpeg not found”** | Say yes when the script offers to install it, or install manually. |
+| **An anime song isn't skipped** | Nobody has added the times of that episode yet, or your video is another version of it. |
 | **Permission denied on run.sh** | Run `chmod +x run.sh`, then `./run.sh`. |
-| **Downloads that used to work now fail**, **ani-cli says “No results found!”** | Sites change often. Get the newest yt-dlp and ani-cli with `./run.sh --update`. |
+| **Downloads that used to work now fail**, **ani-cli says “No results found!”** | Sites change often. Get the newest versions with `./run.sh --update`. |
 | **Unsupported URL / download fails** | Check the link in a browser; the site may not be supported or may be region-locked. |
 | **PDF conversion error** | Ensure the path is correct and the file is a valid PDF. |
 | **Sound but a plain blue picture (mpv)** | The graphics can't run a filter that mpv was told to use. The toolkit avoids this on Intel Macs. To fix mpv itself, remove `profile=gpu-hq` and the `ewa_…` lines from `~/.config/mpv/mpv.conf`. |
@@ -253,3 +296,5 @@ Choose **9) Subtitle look** and click the size, the letters and the background y
 ## License and disclaimer
 
 This project is for personal use. Respect the terms of service and copyright of the sites and content you access. The developers are not responsible for how you use this toolkit.
+
+The film in the recording is *Night of the Living Dead* (1968), the book is *Alice's Adventures in Wonderland* with a drawing by John Tenniel. Both are in the public domain.
