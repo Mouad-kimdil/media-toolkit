@@ -39,7 +39,20 @@ def following(key: str) -> str:
 
 def english_from(args: list[str]) -> str:
     """The English subtitle link that ani-cli passes along with some streams."""
-    return next((a.split("=", 1)[1] for a in args if re.match(r"--(mpv-)?sub-file=https://", a)), "")
+    for arg in args:
+        if found := re.match(r"(?:--(?:mpv-)?sub-files?=|:input-slave=)(https(?:://|\\://).+)", arg):
+            link = found[1].replace("\\:", ":")
+            if arg.startswith(":"):  # VLC gets the subtitles and the sound in one option: subtitles#sound
+                link = link.split("#")[0]
+                if not re.search(r"\.(?:vtt|srt|ass)\b", link):
+                    continue
+            return link
+    return ""
+
+
+def without_english(args: list[str], english: str) -> list[str]:
+    """VLC shows only one subtitle, so the English one makes room for the Arabic one."""
+    return [a.replace(f"{english}#", "").replace(english, "") if a.startswith(":input-slave=") else a for a in args]
 
 
 def subtitle_args(player: str, files: list[str]) -> list[str]:
@@ -64,7 +77,10 @@ def main() -> None:
         by_episode = config["by_episode"]
         key = current_episode(by_episode, args)
         subtitle_id = config["chosen"] if key is None else by_episode.get(key, "")
-        files = get_arabic(subtitle_id, Captions(english=english_from(args)), ask=False)
+        english = english_from(args)
+        files = get_arabic(subtitle_id, Captions(english=english), ask=False)
+        if files and english:
+            args = without_english(args, english)
         upcoming = by_episode.get(following(key), "") if key else ""
         if upcoming:  # so that "next" starts without waiting for a translation
             subprocess.Popen([sys.executable, os.path.abspath(__file__), PREPARE, upcoming], start_new_session=True,

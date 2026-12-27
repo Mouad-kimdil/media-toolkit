@@ -23,8 +23,10 @@ def pick_source(title: Title, episode: Episode | None, tools: list[Source], down
     country = "" if download else get_country()
     name = file_name(title, episode)
     print(f"  Looking for {name} everywhere…")
-    sources = find_sources(title, episode, country, download) + tools
-    sources.append(Source("Paste a link (a page or a video address)", "link"))
+    sources = find_sources(title, episode, country, download)
+    paid = [s for s in sources if s.kind == "browser" and "free" not in s.label]  # last, so that Enter never picks one
+    sources = [s for s in sources if s not in paid] + tools
+    sources += [Source("Paste a link (a page or a video address)", "link"), *paid]
     section(f"Where to {'download' if download else 'watch'} {name}")
     for i, s in enumerate(sources, 1):
         print(f"  {i}) {s.label}")
@@ -108,8 +110,13 @@ def watch(title: Title, episode: Episode | None, tools: list[Source], source: So
             return
         name = file_name(title, episode)
         if source.kind == "tool":  # ani-cli and mov-cli have their own next / previous menu
-            remember_played(title, source, source.run([episode] if episode else [], None, start))
-            return
+            played = source.run([episode] if episode else [], None, start)
+            if played:
+                remember_played(title, source, played)
+                return
+            print("\n  Pick another source, or q to go back.")
+            source = None
+            continue
         if source.kind == "browser":
             webbrowser.open(source.url)
             print("  Opened in your browser. Choose Arabic in the service's own subtitle menu if it has it.")
@@ -186,7 +193,7 @@ def download(title: Title, picked: list[Episode | None], tools: list[Source], fo
                 match = re.search(r"(?:Episode |EP)(\d+)\.\w+$", file)
                 finish(folder, file, by_number.get(int(match.group(1)), "") if match else title.movie_subtitle_id)
             if not new_videos(folder, before):
-                print("  Nothing was downloaded. If ani-cli found no source, update it with: ani-cli -U")
+                print("  Nothing was downloaded.")
             return
         url, info = resolve(source)
         if not url:

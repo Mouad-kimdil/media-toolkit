@@ -292,10 +292,64 @@ class Shim(Quiet):
         self.assertEqual(player_shim.english_from(["x", "--sub-file=https://a/b?c=d"]), "https://a/b?c=d")
         self.assertEqual(player_shim.english_from(["--sub-file=/tmp/x"]), "")
 
+    def test_vlc_gets_subtitles_and_sound_in_one_option(self):
+        subtitle, sound = "https://a/b.vtt", "https://a/sound.m3u8"
+        for value, english, left in ((f"{subtitle}#{sound}", subtitle, sound), (subtitle, subtitle, ""), (sound, "", sound), ("", "", "")):
+            with self.subTest(value):
+                args = ["video", f":input-slave={value}"]
+                self.assertEqual(player_shim.english_from(args), english)
+                self.assertEqual(player_shim.without_english(args, english) if english else args, ["video", f":input-slave={left}"])
+
     def test_env_puts_a_plainly_named_player_first(self):
         env = players.player_env(self.dir, ("vlc", "/Applications/VLC.app/Contents/MacOS/VLC"), "x")
         first = env["PATH"].split(os.pathsep)[0]
         self.assertTrue(os.access(os.path.join(first, "vlc"), os.X_OK))
+
+
+class OldAniCli(Quiet):
+    NEW = 'version_number="5.2.4"\n'
+
+    def setUp(self):
+        super().setUp()
+        self.path = os.path.join(self.dir, "ani-cli")
+        with open(self.path, "w") as f:  # updates itself like the real one, and otherwise finds nothing
+            f.write('version_number="4.10.4"\n[ "$1" = -U ] && printf \'version_number="5.2.4"\\n\' > "$0" && exit 0\nexit 1\n')
+        self.patch(anime.urllib.request, "urlopen", lambda url, timeout: io.BytesIO(self.NEW.encode()))
+
+    def test_update_is_offered(self):
+        self.patch(anime, "ask_yes_no", lambda text, default: False)
+        self.assertFalse(anime.update_ani_cli(self.path))
+        self.assertIn("4.10.4, the newest is 5.2.4", self.out.getvalue())
+        self.patch(anime, "ask_yes_no", lambda text, default: True)
+        self.assertTrue(anime.update_ani_cli(self.path))
+        self.assertFalse(anime.update_ani_cli(self.path))  # nothing newer any more
+
+    def test_tries_again_after_the_update(self):
+        for name, value in (("ensure_ani_cli", self.path), ("ensure_command", True), ("ensure_player", ("mpv", "/bin/echo")),
+                            ("pick_quality", "best"), ("get_arabic", []), ("ask_yes_no", True)):
+            self.patch(anime, name, lambda *args, value=value: value)
+        run = self.patch(anime.subprocess, "run", mock.Mock(wraps=anime.subprocess.run))
+        self.assertEqual(anime.run_ani_cli(Title("Show", "series", episodes=[Episode(1)]), [Episode(1)], None), [])
+        self.assertEqual([call.args[0][2] for call in run.mock_calls if call.args], ["-q", "-U", "-q"])
+
+
+class PaidServices(Quiet):
+    def test_crunchyroll_is_not_called_free(self):
+        offers = [{"monetizationType": kind, "standardWebURL": f"https://{name}.com", "package": {"clearName": name}}
+                  for kind, name in (("ADS", "Crunchyroll"), ("ADS", "Tubi"))]
+        node = {"content": {"externalIds": {"imdbId": "tt1"}}, "offers": offers}
+        self.patch(sources, "fetch_json", lambda *args: {"data": {"popularTitles": {"edges": [{"node": node}]}}})
+        labels = [s.label for s in sources.on_official_services(Title("Show", "series", imdb_id="tt1"), "MA")]
+        self.assertTrue(labels[0].startswith("Tubi — official, free with ads"), labels)
+        self.assertTrue(labels[1].startswith("Crunchyroll — official, subscription"), labels)
+
+    def test_enter_never_picks_a_paid_service(self):
+        paid = sources.Source("Crunchyroll — official, subscription (opens in the browser)", "browser")
+        self.patch(watch, "get_country", lambda: "MA")
+        self.patch(watch, "find_sources", lambda *args: [paid])
+        self.patch(builtins, "input", lambda text: "")
+        tool = sources.Source("ani-cli", "tool")
+        self.assertIs(watch.pick_source(Title("Show", "movie"), None, [tool], download=False), tool)
 
 
 class VideoDownload(Quiet):

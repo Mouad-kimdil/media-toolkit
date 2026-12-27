@@ -192,6 +192,7 @@ query($country: Country!, $name: String!) {
   }
 }
 """
+NO_LONGER_FREE = ("Crunchyroll",)  # since 2026, but JustWatch still lists it as free with ads
 OFFER_KINDS = {"FREE": "free", "ADS": "free with ads", "FLATRATE": "subscription", "RENT": "rent", "BUY": "buy"}
 
 
@@ -207,6 +208,8 @@ def on_official_services(title: Title, country: str) -> list[Source]:
         for offer in node.get("offers") or []:
             kind, service = offer.get("monetizationType"), (offer.get("package") or {}).get("clearName")
             url = str(offer.get("standardWebURL") or "")
+            if kind in ("FREE", "ADS") and service in NO_LONGER_FREE:
+                kind = "FLATRATE"
             if service and kind in OFFER_KINDS and url.startswith("https://"):
                 rank = list(OFFER_KINDS).index(kind)
                 if service not in best or rank < best[service][0]:

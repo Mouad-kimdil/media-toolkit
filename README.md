@@ -93,11 +93,11 @@ See `tools/README.md` for details.
 
 ## Video player (for movies & anime)
 
-**mpv** plays every source except ani-cli, which uses **VLC**, then **IINA**, then **mpv**, whichever is found first.
+**mpv** plays every source. ani-cli also works with **IINA**, but not with VLC, which most of its sites refuse. VLC can play your own files.
 
-- **macOS:** `brew install --cask vlc` or `brew install --cask iina` or `brew install mpv`
-- **Ubuntu/Debian:** `sudo apt install vlc` or `sudo apt install mpv`
-- **Fedora:** `sudo dnf install vlc` or `sudo dnf install mpv`
+- **macOS:** `brew install mpv`
+- **Ubuntu/Debian:** `sudo apt install mpv`
+- **Fedora:** `sudo dnf install mpv`
 
 If none is found, the toolkit offers to install one for you.
 
@@ -117,7 +117,7 @@ If none is found, the toolkit offers to install one for you.
 | **YouTube** | Full-length films and episodes, including official anime channels (✓ = verified channel) |
 | **Internet Archive** | Public feature films, mostly classics |
 | **Official services** | Netflix, Crunchyroll, Shahid… that have it in your country, opened in the browser |
-| **ani-cli** | Anime (if it lists several results, pick the matching one; update it with `ani-cli -U`) |
+| **ani-cli** | Anime (if it lists several results, pick the matching one). If it finds nothing because it is old, the toolkit offers to update it |
 | **mov-cli** | Only shown once you add a [source plugin](https://github.com/mov-cli/mov-cli/wiki#plugins), for example for your own Jellyfin or Plex server |
 | **Paste a link** | Any page yt-dlp supports, or a direct video address |
 
@@ -240,13 +240,13 @@ Choose **9) Subtitle look** and click the size, the letters and the background y
 | **A title only shows official services, or nothing** | No free source has it. Use one of those services, paste a link, or play your own file with the saved subtitles. |
 | **Subtitles are out of sync** | In mpv: `j` for another version, `z` / `Shift+z` to shift the timing. In VLC: `g` / `h`. |
 | **“ani-cli is not installed”** | Install ani-cli (see [Installing ani-cli](#installing-ani-cli)). |
-| **“No video player found”** | Install VLC, IINA, or mpv (see [Video player](#video-player-for-movies--anime)). |
+| **“No video player found”** | Install mpv (see [Video player](#video-player-for-movies--anime)). |
 | **“FFmpeg not found”** | Say yes when the script offers to install it, or install manually. |
 | **Permission denied on run.sh** | Run `chmod +x run.sh`, then `./run.sh`. |
-| **Downloads that used to work now fail** | Sites change often. Get the newest yt-dlp with `./run.sh --update`. |
+| **Downloads that used to work now fail**, **ani-cli says “No results found!”** | Sites change often. Get the newest yt-dlp and ani-cli with `./run.sh --update`. |
 | **Unsupported URL / download fails** | Check the link in a browser; the site may not be supported or may be region-locked. |
 | **PDF conversion error** | Ensure the path is correct and the file is a valid PDF. |
-| **Blue screen when playing anime (mpv)** | Install VLC or IINA; anime prefers them over mpv. |
+| **Blue screen when playing anime (mpv)** | Update mpv (`brew upgrade mpv`), or add the line `hwdec=no` to `~/.config/mpv/mpv.conf`. |
 
 ---
 

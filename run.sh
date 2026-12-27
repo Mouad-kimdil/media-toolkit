@@ -5,7 +5,7 @@
 #
 # Usage: ./run.sh              start the toolkit (installs only what is missing)
 #        ./run.sh book.pdf     go straight to a file, a folder or a link
-#        ./run.sh --update     also get the newest yt-dlp and mov-cli, if downloads stop working
+#        ./run.sh --update     also get the newest yt-dlp, mov-cli and ani-cli, if something stops working
 #        ./run.sh --install    add the command "toolkit", which does all this from any folder
 #        ./run.sh --uninstall  remove that command
 #
@@ -152,6 +152,15 @@ if [ -n "$UPDATE" ]; then
         echo "  Done."
     else
         echo "  The update didn't work (no connection?). Continuing with what is installed."
+    fi
+fi
+
+if [ -n "$UPDATE" ] && command -v ani-cli &> /dev/null; then
+    echo "  Updating ani-cli…"
+    if ani-cli -U > /dev/null; then
+        echo "  Done."
+    else
+        echo "  That didn't work. If it came from a package manager, update it there."
     fi
 fi
 
