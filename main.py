@@ -29,6 +29,7 @@ TOOLS = {
     "7": ("Convert PDF to EPUB", "A book that fits your phone", "pdf_to_epub.py"),
     "8": ("Subtitles for your video", "Arabic, for a file you already have", "video_subtitles.py"),
     "9": ("Subtitle look", "Size, letters and background, by clicking", "choose_look.py"),
+    "0": ("Check-up", "Find out what is broken, and fix it", "check_up.py"),
 }
 PDF_TOOLS = ("4", "5", "6", "7")
 VIDEO_TOOLS = ("8",)
@@ -76,8 +77,8 @@ def run_choice(choice: str) -> bool:
 def main_menu() -> bool:
     """Show the menu and run the chosen tool. Returns True if the user quit."""
     while True:
-        print(f"\n{menu_text()}\n")
         following.check_in_background()
+        print(f"\n{menu_text()}\n")
         choice = prompt(" Your choice", "q").lower()
         if choice == "q":
             print("  Bye.")

@@ -57,17 +57,22 @@ def _read(path: str) -> str:
         return f.read()
 
 
+def versions(path: str) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Of the installed ani-cli and of the newest one. Empty = unknown."""
+    try:
+        with urllib.request.urlopen(NEWEST, timeout=10) as response:
+            newest = _version(response.read().decode("utf-8", "replace"))
+    except (OSError, ValueError):
+        newest = ()
+    return _version(_read(path)), newest
+
+
 def update_ani_cli(path: str) -> bool:
     """
     Offer the newest ani-cli if this one is old. The sites it searches change often, and then
     an old version finds nothing at all. Returns True if it was updated.
     """
-    installed = _version(_read(path))
-    try:
-        with urllib.request.urlopen(NEWEST, timeout=10) as response:
-            newest = _version(response.read().decode("utf-8", "replace"))
-    except (OSError, ValueError):
-        return False
+    installed, newest = versions(path)
     if not installed or newest <= installed:
         return False
     old, new = (".".join(map(str, v)) for v in (installed, newest))
