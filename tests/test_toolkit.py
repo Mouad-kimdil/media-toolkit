@@ -292,6 +292,14 @@ class Shim(Quiet):
         self.assertEqual(player_shim.english_from(["x", "--sub-file=https://a/b?c=d"]), "https://a/b?c=d")
         self.assertEqual(player_shim.english_from(["--sub-file=/tmp/x"]), "")
 
+    def test_filters_that_give_a_blue_picture_are_avoided_on_intel_macs(self):
+        for system, machine, player, avoided in (("darwin", "x86_64", "mpv", True), ("darwin", "arm64", "mpv", False),
+                                                 ("linux", "x86_64", "mpv", False), ("darwin", "x86_64", "vlc", False)):
+            with self.subTest(f"{system} {machine} {player}"):
+                self.patch(players.sys, "platform", system)
+                self.patch(players.platform, "machine", lambda: machine)
+                self.assertEqual("--scale=lanczos" in players.picture_options(player), avoided)
+
     def test_vlc_gets_subtitles_and_sound_in_one_option(self):
         subtitle, sound = "https://a/b.vtt", "https://a/sound.m3u8"
         for value, english, left in ((f"{subtitle}#{sound}", subtitle, sound), (subtitle, subtitle, ""), (sound, "", sound), ("", "", "")):

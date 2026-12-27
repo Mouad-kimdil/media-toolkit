@@ -14,7 +14,7 @@ from arabic_subs import (Captions, Episode, Title, describe, get_arabic, load_an
 from picker import open_search, pick_action, pick_episodes, pick_season, pick_title
 from player_shim import subtitle_args
 from players import (copy_subtitle, ensure_command, ensure_player, list_videos, new_session, new_videos,
-                     player_env, position_file, safe_filename)
+                     picture_options, player_env, position_file, safe_filename)
 from sources import Source, archive_file, captions_of, file_name, find_sources, get_country
 from ui import ask_folder, ask_yes_no, prompt, prompt_choice, section
 
@@ -81,7 +81,8 @@ def play(source: Source, subtitle_id: str, start: float = 0) -> tuple[float, flo
     name, path = player
     session = new_session()
     stopped = position_file(session, "")
-    cmd = [path, *subtitle_args(name, files), *subtitle_look.arguments(name, path), *position.tracking(name, stopped, start), target]
+    cmd = [path, *picture_options(name), *subtitle_args(name, files), *subtitle_look.arguments(name, path),
+           *position.tracking(name, stopped, start), target]
     if name == "mpv":
         # YouTube needs a JavaScript runtime to offer every quality
         cmd += [f"--ytdl-raw-options-append=js-runtimes={r}" for r in list(video_download.js_runtimes())[:1]]

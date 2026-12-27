@@ -2,6 +2,7 @@
 
 import json
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -79,6 +80,16 @@ def ensure_command(command: str, package: str, reason: str) -> bool:
         return True
     print(f"  Install {package} and try again.")
     return False
+
+
+def picture_options(player: str) -> list[str]:
+    """
+    Keep mpv from showing a plain blue picture on Intel Macs. Their graphics can't run its best
+    enlarging filters (often chosen in mpv.conf) or its way of measuring HDR brightness.
+    """
+    if player == "mpv" and sys.platform == "darwin" and platform.machine() == "x86_64":
+        return ["--scale=lanczos", "--cscale=lanczos", "--dscale=mitchell", "--hdr-compute-peak=no"]
+    return []
 
 
 # ─── Play with Arabic subtitles ──────────────────────────────────────────────

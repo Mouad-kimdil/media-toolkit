@@ -13,7 +13,7 @@ import sys
 
 import subtitle_look
 from arabic_subs import Captions, get_arabic
-from players import position_file
+from players import picture_options, position_file
 from position import tracking
 
 PREPARE = "--prepare"
@@ -97,7 +97,7 @@ def main() -> None:
         print(f"The position won't be remembered: {e}", file=sys.stderr)
     # exec, so that whoever started us controls the real player process.
     # Ours go first: mpv shows the first subtitle file, and ani-cli may add an English one.
-    os.execv(config["path"], [config["path"], *subtitle_args(config["player"], files),
+    os.execv(config["path"], [config["path"], *picture_options(config["player"]), *subtitle_args(config["player"], files),
                                *subtitle_look.arguments(config["player"], config["path"]), *extra, *args])
 
 

@@ -246,7 +246,7 @@ Choose **9) Subtitle look** and click the size, the letters and the background y
 | **Downloads that used to work now fail**, **ani-cli says “No results found!”** | Sites change often. Get the newest yt-dlp and ani-cli with `./run.sh --update`. |
 | **Unsupported URL / download fails** | Check the link in a browser; the site may not be supported or may be region-locked. |
 | **PDF conversion error** | Ensure the path is correct and the file is a valid PDF. |
-| **Blue screen when playing anime (mpv)** | Update mpv (`brew upgrade mpv`), or add the line `hwdec=no` to `~/.config/mpv/mpv.conf`. |
+| **Sound but a plain blue picture (mpv)** | The graphics can't run a filter that mpv was told to use. The toolkit avoids this on Intel Macs. To fix mpv itself, remove `profile=gpu-hq` and the `ewa_…` lines from `~/.config/mpv/mpv.conf`. |
 
 ---
 
