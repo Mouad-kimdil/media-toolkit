@@ -4,11 +4,13 @@ import builtins
 import contextlib
 import hashlib
 import http.server
+import importlib
 import io
 import random
 import re
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -24,9 +26,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import anime
 import arabic_subs
 import check_setup
+import check_up
 import downloads
+import following
 import history
 import main
+import movies
+import my_list
 import numpy as np
 import pdf_dark_mode
 import pdf_files
@@ -41,6 +47,7 @@ import players
 import pymupdf
 import right_to_left
 import settings
+import skip_songs
 import sources
 import subtitle_look
 import sync
@@ -66,6 +73,7 @@ class Quiet(unittest.TestCase):
         self.dir = folder.name
         arabic_subs._state.clear()  # and never touch the real cache
         self.patch(arabic_subs, "CACHE_DIR", os.path.join(self.dir, "cache"))
+        self.patch(following, "FILE", os.path.join(self.dir, "following.json"))
         self.patch(sys, "argv", ["tool"])
 
     def patch(self, target, name, *args, **kwargs):
@@ -358,6 +366,16 @@ class PaidServices(Quiet):
         self.patch(builtins, "input", lambda text: "")
         tool = sources.Source("ani-cli", "tool")
         self.assertIs(watch.pick_source(Title("Show", "movie"), None, [tool], download=False), tool)
+
+
+class MovCli(Quiet):
+    def test_broken_settings_leave_the_other_sources(self):
+        importlib.import_module("mov_cli.config")  # before find_spec is replaced
+        self.patch(movies.importlib.util, "find_spec", lambda name: True)
+        with mock.patch("mov_cli.config.Config", side_effect=FileNotFoundError):
+            self.assertEqual(movies.tools(Title("Film", "movie")), [])
+        with mock.patch("mov_cli.config.Config", return_value=mock.Mock(plugins={"a": "a-plugin"})):
+            self.assertEqual(len(movies.tools(Title("Film", "movie"))), 1)
 
 
 class VideoDownload(Quiet):
@@ -965,7 +983,7 @@ class History(Quiet):
     def resume(self, *stops):
         """Continue the latest entry. Returns what was played, as (episode, source, start)."""
         seen, stops = [], iter(stops)
-        def play(source, subtitle_id, start):
+        def play(source, subtitle_id, start, anime):
             seen.append((source.url, start))
             return next(stops)
         self.patch(watch, "play", play)
@@ -991,6 +1009,209 @@ class History(Quiet):
         watch.remember_played(self.show, tool, [("1", 1390, 1400), ("2", 300, 1400), ("9", 5, 0)])
         self.assertEqual(history.describe(history.latest()), "Frieren - Episode 2, at 5:00")
         self.assertEqual(history.watched(self.show), {"1:1"})
+
+
+class SkipSongs(Quiet):
+    def setUp(self):
+        super().setUp()
+        self.patch(os, "environ", dict(os.environ))
+        self.patch(settings, "FILE", os.path.join(self.dir, "settings.json"))
+        self.popen = self.patch(skip_songs.subprocess, "Popen", mock.Mock())
+
+    def test_times_are_saved_for_the_player(self):
+        song = lambda kind, first, last: {"skipType": kind, "interval": {"startTime": first, "endTime": last}, "episodeLength": 1420}
+        self.patch(arabic_subs, "fetch_json", lambda url: {"results": [song("op", 60, 150.5), song("recap", 0, 9), song("ed", 9, 3)]})
+        skip_songs.find(5, 2)
+        skip_songs.arguments("mpv", 5, 2)
+        with open(os.environ["TOOLKIT_SKIP"]) as f:
+            self.assertEqual(f.read(), "op 60 150.5 1420\n")
+        self.popen.assert_not_called()  # known already
+        self.patch(arabic_subs, "fetch_json", lambda url: None)
+        skip_songs.find(5, 3)
+        self.assertFalse(os.path.exists(skip_songs._file(5, 3)))
+
+    def test_who_gets_the_script(self):
+        self.assertEqual(skip_songs.arguments("vlc", 5, 2), [])
+        self.assertEqual(skip_songs.arguments("mpv", 0, 2), [])  # not an anime
+        self.assertEqual(skip_songs.arguments("iina", 5, 2), [f"--mpv-script={skip_songs.SCRIPT}"])
+        self.assertEqual(self.popen.call_count, 1)
+        self.assertEqual(os.environ["TOOLKIT_SKIP_HOW"], "auto")
+        skip_songs.arguments("mpv", 5, 1)
+        self.assertEqual(os.environ["TOOLKIT_SKIP_HOW"], "key")  # the first episode is never cut without asking
+        self.assertEqual([(skip_songs.change(), skip_songs.how())[1] for _ in range(3)], ["key", "off", "auto"])
+        settings.put("skip_songs", "off")
+        self.assertEqual(skip_songs.arguments("mpv", 5, 2), [])
+
+
+class Following(Quiet):
+    def setUp(self):
+        super().setUp()
+        self.patch(history, "FILE", os.path.join(self.dir, "history.json"))
+        self.aired, self.reachable = 3, True
+        self.links = {"ara": ["x"], "eng": []}
+        self.patch(following, "refresh_anime", lambda title: None)
+        self.patch(following, "load_anime_details", self.load)
+        self.patch(following, "load_details", self.load)
+        self.patch(following, "subtitle_links", lambda subtitle_id, ask_again: self.links)
+        self.show = Title("Frieren", "series", anilist={"id": 7})
+        self.load(self.show)
+
+    def load(self, title):
+        # the season of the newest episode isn't known yet, as it often is
+        title.episodes = [Episode(n, f"id{n}", season=2 if n < self.aired else 1) for n in range(1, self.aired + 1)] if self.reachable else []
+        return bool(title.episodes)
+
+    def news(self):
+        following.check(everything=True)
+        return following.describe(following.entries()[0])
+
+    def test_new_episodes(self):
+        following.follow(self.show)
+        following.follow(self.show)
+        self.assertEqual(len(following.entries()), 1)
+        self.assertEqual(self.news(), "nothing new")
+        self.aired = 4
+        self.assertEqual(self.news(), "episode 4 is new, Arabic subtitles ready")
+        self.assertIn("l) My list", main.menu_text())
+        self.assertIn("Frieren: episode 4 is new", main.menu_text())
+        self.aired, self.links = 6, {"ara": [], "eng": ["x"]}
+        self.assertEqual(self.news(), "3 new episodes (4–6), Arabic by translation")
+        self.load(self.show)
+        history.record(self.show, self.show.episodes[4], "Frieren - Episode 5", sources.Source("a", "play"), 99, 100)
+        self.assertEqual(following.describe(following.entries()[0]), "episode 6 is new, Arabic by translation")
+        following.seen(self.show)
+        self.assertEqual(self.news(), "nothing new")
+        following.unfollow(self.show)
+        self.assertEqual(following.entries(), [])
+
+    def test_before_the_first_episode(self):
+        show = Title("New", "series", anilist={"id": 8, "status": "NOT_YET_RELEASED"})
+        self.reachable = False
+        following.follow(show)
+        self.assertEqual(self.news(), "not out yet")
+        self.assertGreater(following.entries()[0]["checked"], following.time.time() - 60)
+        self.aired, self.reachable = 1, True
+        self.assertEqual(self.news(), "episode 1 is new, Arabic subtitles ready")
+
+    def test_without_a_connection_it_asks_again_soon(self):
+        following.follow(self.show)
+        self.reachable = False
+        self.assertEqual(self.news(), "nothing new")
+        waits = following.entries()[0]["checked"] + following.CHECK_EVERY - following.time.time()
+        self.assertTrue(500 < waits <= following.AFTER_FAILING, waits)
+
+    def test_background_check_only_when_it_is_time(self):
+        popen = self.patch(following.subprocess, "Popen", mock.Mock())
+        following.check_in_background()
+        following.follow(self.show)
+        following.check_in_background()
+        popen.assert_not_called()
+        self.patch(following, "CHECK_EVERY", -1)
+        popen.return_value.wait.side_effect = following.subprocess.TimeoutExpired("x", 1)
+        following.check_in_background()
+        popen.assert_called_once()
+
+    def test_menu_stays_in_line(self):
+        for name in ("A", "A very long name of a show that never seems to end"):
+            self.aired = 3
+            following.follow(Title(name, "series", imdb_id=f"tt{len(name)}", episodes=[Episode(3, season=2)]))
+            self.aired = 5
+            following.check(everything=True)
+            self.assertEqual(len({len(line) for line in main.menu_text().split("\n")[:4]}), 1)
+            self.assertLessEqual(max(map(len, main.menu_text().split("\n"))), len(main.menu_text().split("\n")[0]) + 2)
+
+    def test_days(self):
+        now = following.datetime.now().replace(hour=12, minute=30, second=5)
+        day = 86400
+        self.assertEqual(following._day(now.timestamp()), "today at 12:30")
+        self.assertEqual(following._day(now.timestamp() + day), "tomorrow at 12:30")
+        self.assertRegex(following._day(now.timestamp() + 5 * day), r"^on \w+ \d\d \w+$")
+
+    def test_the_action_menu_changes_the_list_and_the_songs(self):
+        self.patch(settings, "FILE", os.path.join(self.dir, "settings.json"))
+        self.patch(builtins, "input", mock.Mock(side_effect=["5", "6", "1"]))
+        self.assertEqual(picker.pick_action(self.show), "watch")
+        self.assertTrue(following.is_followed(self.show))
+        self.assertEqual(skip_songs.how(), "key")
+        self.assertIn("Remove it from my list", self.out.getvalue())
+
+    def test_watching_from_the_list(self):
+        following.follow(self.show)
+        self.aired = 5
+        following.check(everything=True)
+        self.patch(my_list, "refresh_anime", lambda title: None)
+        self.patch(my_list, "load_anime_details", self.load)
+        seen = self.patch(my_list.watch, "watch", mock.Mock())
+        self.patch(builtins, "input", mock.Mock(side_effect=["1", "1", "1", "3", "1", "3", "q", "1", "2", "q"]))
+        my_list.main()  # watch the new one; seen; look and go back; remove
+        self.assertEqual([call.args[1].number for call in seen.mock_calls], [4])
+        self.assertEqual(following.entries(), [])
+
+
+class SameTitle(Quiet):
+    def test_a_series_that_ended_since_is_the_same(self):
+        entry = {"title": {"name": "A", "kind": "series", "year": "2020–", "imdb_id": "tt1", "anilist": None}}
+        self.assertTrue(history.same(entry, Title("A", "series", year="2020–2026", imdb_id="tt1")))
+        self.assertFalse(history.same(entry, Title("A", "series", year="2020–", imdb_id="tt1", anilist={"id": 3})))
+
+
+class CheckUp(Quiet):
+    def checks(self, **results):
+        self.patch(check_up, "CHECKS", {name: lambda result=result: result for name, result in results.items()})
+
+    def test_everything_works(self):
+        self.checks(One=check_up.Result(True, "fine"), Two=check_up.Result(None, "not needed"))
+        check_up.main()
+        self.assertIn("✓ One   fine", self.out.getvalue())
+        self.assertIn("Everything works", self.out.getvalue())
+
+    def test_offers_to_fix(self):
+        fix = mock.Mock()
+        self.checks(One=check_up.Result(False, "broken", "Update it.", fix), Two=check_up.Result(False, "offline", "Try later."))
+        asked = self.patch(check_up, "ask_yes_no", mock.Mock(return_value=True))
+        check_up.main()
+        fix.assert_called_once()
+        asked.assert_called_once_with("One: Update it now?", "y")
+        self.assertIn("2 of 2 need attention", self.out.getvalue())
+
+    def test_a_broken_check_is_reported(self):
+        self.assertIs(check_up.safely(lambda: 1 / 0).ok, False)
+
+    def test_blue_picture(self):
+        self.patch(check_up, "find_player", lambda names: ("mpv", "mpv"))
+        self.patch(check_up, "_run", lambda *args: mock.Mock(stdout="Warning: x\nmpv v0.40.0 Copyright"))
+        for own, clean, wanted in (([], [], "✓ mpv v0.40.0"), (["e"], [], "mpv.conf"), (["e"], ["e"], "Update"), (None, None, "Update")):
+            with self.subTest(wanted):
+                self.patch(check_up, "_picture_errors", lambda path, *options: clean if "--no-config" in options else own)
+                result = check_up.player()
+                self.assertIn(wanted, f"{'✓' if result.ok else '✗'} {result.text} {result.advice}")
+
+    def test_old_and_silent_programs(self):
+        self.patch(check_up.anime, "check_ani_cli", lambda: "ani-cli")
+        for versions, stdout, ok, text in ((((4, 1), (5, 2)), "", False, "4.1 is old, the newest is 5.2"), (((5, 2), (5, 2)), "https://x", True, "finds"),
+                                           (((5, 2), ()), "", False, "finds nothing")):
+            self.patch(check_up.anime, "versions", lambda path: versions)
+            self.patch(check_up, "_run", lambda *args, **options: mock.Mock(stdout=stdout))
+            self.assertEqual(check_up.ani_cli().ok, ok)
+            self.assertIn(text, check_up.ani_cli().text)
+
+
+class SelfUpdate(Quiet):
+    def test_only_a_newer_version_restarts(self):
+        """The part of run.sh that updates the toolkit, with a copy of git that only pretends."""
+        with open(os.path.join(os.path.dirname(main.__file__), "run.sh")) as f:
+            part = re.search(r"^update_toolkit\(\) \{.*?^\}", f.read(), re.M | re.S)[0]
+        os.mkdir(os.path.join(self.dir, ".git"))
+        fake = """git() { case "$*" in *upstream*) return $UPSTREAM ;; "rev-parse HEAD") cat version ;; pull*) $PULL ;; *log*) echo "    • news" ;; esac; }
+                  exec() { echo "again: $*"; }"""
+        for upstream, pull, wanted in (("1", "true", "can't update itself"), ("0", "false", "stays as it is"), ("0", "true", "already the newest"),
+                                       ("0", "cp newer version", "again: bash /x/run.sh --update a b.pdf")):
+            for name, text in (("version", "old"), ("newer", "new")):
+                with open(os.path.join(self.dir, name), "w") as f:
+                    f.write(text)
+            done = subprocess.run(["bash", "-ec", f"{fake}\n{part}\nupdate_toolkit 'a b.pdf'"], cwd=self.dir, capture_output=True, text=True,
+                                  env={**os.environ, "UPSTREAM": upstream, "PULL": pull, "SCRIPT_DIR": "/x", "TOOLKIT_FROM": "."})
+            self.assertIn(wanted, done.stdout, done.stderr)
 
 
 class Settings(Quiet):

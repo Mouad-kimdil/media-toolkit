@@ -10,6 +10,7 @@ import urllib.request
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
+import skip_songs
 import watch
 from arabic_subs import Episode, Title, describe, get_arabic, load_anime_details, search_anime
 from players import ensure_command, ensure_player, new_session, played, player_env
@@ -56,17 +57,22 @@ def _read(path: str) -> str:
         return f.read()
 
 
+def versions(path: str) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Of the installed ani-cli and of the newest one. Empty = unknown."""
+    try:
+        with urllib.request.urlopen(NEWEST, timeout=10) as response:
+            newest = _version(response.read().decode("utf-8", "replace"))
+    except (OSError, ValueError):
+        newest = ()
+    return _version(_read(path)), newest
+
+
 def update_ani_cli(path: str) -> bool:
     """
     Offer the newest ani-cli if this one is old. The sites it searches change often, and then
     an old version finds nothing at all. Returns True if it was updated.
     """
-    installed = _version(_read(path))
-    try:
-        with urllib.request.urlopen(NEWEST, timeout=10) as response:
-            newest = _version(response.read().decode("utf-8", "replace"))
-    except (OSError, ValueError):
-        return False
+    installed, newest = versions(path)
     if not installed or newest <= installed:
         return False
     old, new = (".".join(map(str, v)) for v in (installed, newest))
@@ -124,7 +130,8 @@ def run_ani_cli(title: Title, picked: list[Episode], folder: str | None, start: 
     cmd = ["bash", ani_cli, "-q", pick_quality(), *(["-d"] if folder else [])]
     first = picked[0].subtitle_id
     session = new_session()
-    env = player_env(session, player, first, {str(e.number): e.subtitle_id for e in episodes}, str(picked[0].number), start)
+    env = player_env(session, player, first, {str(e.number): e.subtitle_id for e in episodes}, str(picked[0].number), start,
+                     skip_songs.anime_id(title))
     if player:
         env["ANI_CLI_PLAYER"] = player[0]
         print(f"  {describe(get_arabic(first))}")

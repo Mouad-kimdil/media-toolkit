@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 
+import skip_songs
 import subtitle_look
 from arabic_subs import Captions, get_arabic
 from players import picture_options, position_file
@@ -93,6 +94,8 @@ def main() -> None:
         with open(sys.argv[1], "w", encoding="utf-8") as f:
             json.dump(config, f)  # only the first time continues in the middle
         extra = tracking(config["player"], position_file(config["session"], playing), start)
+        if playing.isdigit():
+            extra += skip_songs.arguments(config["player"], config["anime"], int(playing))
     except OSError as e:
         print(f"The position won't be remembered: {e}", file=sys.stderr)
     # exec, so that whoever started us controls the real player process.

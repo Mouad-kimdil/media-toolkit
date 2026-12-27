@@ -4,6 +4,7 @@ Video Downloader — Download single videos or playlists with a simple, guided f
 Supports macOS and Linux. Uses yt-dlp and FFmpeg.
 """
 
+import logging
 import os
 import re
 import shutil
@@ -132,8 +133,11 @@ def base_opts() -> dict:
     return {"js_runtimes": js_runtimes()} if js_runtimes() else {}
 
 
-def get_video_info(url: str, playlist: bool = False, playlist_limit=None):
+def get_video_info(url: str, playlist: bool = False, playlist_limit=None, quiet: bool = False):
     opts = {**base_opts(), "quiet": True, "no_warnings": True}
+    if quiet:
+        opts["logger"] = logging.getLogger("yt-dlp")
+        opts["logger"].addHandler(logging.NullHandler())
     if playlist:
         opts["extract_flat"] = "in_playlist"  # only list the videos, details come later
         if playlist_limit:
@@ -144,6 +148,8 @@ def get_video_info(url: str, playlist: bool = False, playlist_limit=None):
         try:
             return ydl.extract_info(url, download=False)
         except yt_dlp.utils.DownloadError as e:
+            if quiet:
+                return None
             if "Unsupported URL" in str(e):
                 print("  This site/link is not supported.")
             else:

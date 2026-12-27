@@ -95,7 +95,11 @@ def mov_cli_has_source() -> bool:
         from mov_cli.config import Config
     except ImportError:
         return shutil.which("mov-cli") is not None  # outside our venv, so we can't look inside
-    return any(importlib.util.find_spec(p.replace("-", "_")) for p in Config().plugins.values())
+    try:
+        plugins = Config().plugins.values()
+    except Exception:  # it can't read or create its settings, so it can't find anything either
+        return False
+    return any(importlib.util.find_spec(p.replace("-", "_")) for p in plugins)
 
 
 def run_mov_cli(title: Title, picked: list[Episode], folder: str | None, start: float = 0) -> list[tuple]:
