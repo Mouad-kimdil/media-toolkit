@@ -133,7 +133,8 @@ If none is found, the toolkit offers to install one for you.
 | **This computer** | Matching files in `Movies`, `Videos` and `Downloads` |
 | **YouTube** | Full-length films and episodes (✓ = verified channel). The channels of Korean broadcasters, such as KBS WORLD TV and [SBS World](https://www.youtube.com/channel/UCC9Z3xWtHUFNu8sZXf67skw), are searched as well. Episodes uploaded in several parts play and download as one video |
 | **Internet Archive** | Public feature films and classic series |
-| **Official services** | Netflix, Crunchyroll, Shahid… that have it in your country, opened in the browser |
+| **Official services** | Netflix, Viki, Shahid… that have it in your country, opened in the browser. The free ones come first |
+| **Viu** | Korean, Turkish and other Asian series with Arabic subtitles, in the [countries of Viu](https://www.viu.com/llms.txt). Opened in the browser at episode 1 |
 | **ani-cli** | Anime (if it lists several results, pick the matching one). If it finds nothing because it is old, the toolkit offers to update it |
 | **mov-cli** | Only shown once you add a [source plugin](https://github.com/mov-cli/mov-cli/wiki#plugins), for example for your own Jellyfin or Plex server |
 
@@ -258,7 +259,7 @@ Choose **0) Check-up**, or type `toolkit --check`, when something doesn't work. 
 | **skip_songs.py**, **skip.lua** | Skip the opening and ending songs of anime. |
 | **position.py**, **position.lua** | Ask the player where it was stopped. |
 | **watch.py**, **picker.py** | The steps and menus both share. |
-| **sources.py** | Finds where a title can be watched. |
+| **sources.py**, **viu.py** | Finds where a title can be watched. |
 | **watch_link.py**, **my_links.py** | Watching your own links, and remembering the playlist of a series. |
 | **parts.py** | Opens YouTube videos, and joins an episode that was uploaded in several parts. |
 | **arabic_subs.py** | Title and episode lists, Arabic subtitles. |

@@ -22,6 +22,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from threading import Lock
 
 import translate
 
@@ -44,6 +45,7 @@ KEEP_FOUND, KEEP_NONE = 30 * 86400, 2 * 86400  # how long answers of the index a
 MAX_BYTES = 5 * 1024 * 1024
 ARABIC_LETTERS = re.compile(r"[\u0620-\u064a]")
 
+_saving = Lock()
 _state: dict = {}  # {"limited_until": time, "links": {subtitle id: [time, {language: links}]}}
 
 
@@ -134,6 +136,11 @@ def fetch_json(url: str, payload: dict | None = None) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def fetch_page(url: str) -> str:
+    """The text of a web page. Empty if it can't be reached."""
+    return (_fetch(url) or b"").decode("utf-8", "replace")
+
+
 def parallel(func, items: list) -> list:
     if not items:
         return []
@@ -179,14 +186,16 @@ def _load_state() -> dict:
 
 def _save_state() -> None:
     """Remember the answers for the next run. Losing them is harmless."""
-    try:
-        os.makedirs(CACHE_DIR, exist_ok=True)
-        temporary = f"{_state_file()}.{os.getpid()}"
-        with open(temporary, "w", encoding="utf-8") as f:
-            json.dump(_load_state(), f)
-        os.replace(temporary, _state_file())
-    except OSError:
-        pass
+    with _saving:  # several series may be asked about at the same time
+        state = _load_state()
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            temporary = f"{_state_file()}.{os.getpid()}"
+            with open(temporary, "w", encoding="utf-8") as f:
+                json.dump({**state, "links": dict(state["links"])}, f)
+            os.replace(temporary, _state_file())
+        except OSError:
+            pass
 
 
 def subtitles_paused() -> bool:

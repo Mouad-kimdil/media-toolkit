@@ -59,6 +59,7 @@ import translate
 import ui
 import video_download
 import video_subtitles
+import viu
 import watch
 import watch_link
 from arabic_subs import Captions, Episode, Title
@@ -146,6 +147,21 @@ class SubtitleServer(Quiet):
         self.assertEqual(arabic_subs.spoken_minutes(""), [])
         arabic_subs.fetch_subtitle.side_effect = lambda url, arabic: None
         self.assertEqual(arabic_subs.spoken_minutes("series/tt1:1:2"), [])
+
+    def test_answers_that_come_in_while_others_are_saved(self):
+        write = json.dump
+
+        def slowly(state, file):
+            for number, _ in enumerate(state["links"]):  # meanwhile another series gets its answer
+                arabic_subs._state["links"][f"series/other:{number}"] = [time.time(), {"ara": ["a"], "eng": []}]
+            write(state, file)
+
+        self.patch(arabic_subs.json, "dump", slowly)
+        arabic_subs._load_state()["links"]["series/tt1:1:1"] = [time.time(), {"ara": ["a"], "eng": []}]
+        arabic_subs._save_state()
+        arabic_subs._save_state()
+        arabic_subs._state.clear()
+        self.assertEqual(set(arabic_subs._load_state()["links"]), {"series/tt1:1:1", "series/other:0"})
 
     def test_block_is_respected_and_explained(self):
         self.status = 429
@@ -368,6 +384,15 @@ class Sources(Quiet):
             video("Friday Episode 20: Under the Skin", "archaeology"), video("behind the culprit | 猎罪图鉴 EP20", "Linmon")])
         found = sources.on_youtube(skin, Episode(20), [("猎罪图鉴", "zh")], lambda: [38.0])
         self.assertEqual([s.url for s in found], ["Linmon", "archaeology"])
+
+    def test_a_plain_search_finds_what_the_exact_ones_miss(self):
+        video = {"title": "[The Truth Within] EP01 | YOUKU", "duration": 2760, "url": "v", "channel": "YOUKU", "channel_is_verified": True}
+        search = self.patch(sources, "_on_youtube", side_effect=lambda query: [video] if query == "The Truth Within episode 1" else [])
+        show = Title("The Truth Within", "series", runtime=45)
+        self.assertEqual([s.url for s in sources.on_youtube(show, Episode(1), (), lambda: [])], ["v"])
+        search.reset_mock()
+        sources.on_youtube(show, Episode(1, season=2))
+        self.assertEqual([call.args[0] for call in search.call_args_list], ["The Truth Within season 2 episode 1"])
 
     def test_another_season_without_a_space(self):
         skin = Title("Under the Skin", "series", other_names=["猎罪图鉴"])
@@ -807,6 +832,18 @@ class PaidServices(Quiet):
         self.assertTrue(labels[0].startswith("Tubi — official, free with ads"), labels)
         self.assertTrue(labels[1].startswith("Crunchyroll — official, subscription"), labels)
 
+    def test_titles_without_a_number_are_known_by_name_and_year(self):
+        def node(name, year, kind="SHOW", number=None):
+            return {"node": {"objectType": kind, "content": {"title": name, "originalReleaseYear": year, "externalIds": {"imdbId": number}}}}
+
+        chief = Title("Chief of Staff", "series", year="2019–2019", imdb_id="tt1")
+        answer = self.patch(sources, "fetch_json")
+        for nodes, found in (([node("Chief of War", 2019), node("Chief of Staff", 2019, "MOVIE"), node("Chief of Staff", 2019)], [2]),
+                             ([node("Chief of Staff", 2024), node("Chief of Staff", 2019, number="tt2")], []),
+                             ([node("Chief of Staff", 2019), node("Another name", 2018, number="tt1")], [1])):
+            answer.return_value = {"data": {"popularTitles": {"edges": nodes}}}
+            self.assertEqual(sources.on_justwatch(chief, "MA"), [nodes[i]["node"] for i in found])
+
     def test_enter_never_picks_a_paid_service(self):
         paid = sources.Source("Crunchyroll — official, subscription (opens in the browser)", "browser")
         self.patch(watch, "get_country", lambda: "MA")
@@ -814,6 +851,59 @@ class PaidServices(Quiet):
         self.patch(builtins, "input", lambda text: "")
         tool = sources.Source("ani-cli", "tool")
         self.assertIs(watch.pick_source(Title("Show", "movie"), None, [tool], download=False), tool)
+
+
+class Viu(Quiet):
+    def setUp(self):
+        super().setUp()
+        page = lambda **data: f'<script id="__NEXT_DATA__" type="application/json">{json.dumps({"props": {"pageProps": data}})}</script>'
+        series = lambda *names: {'$"CATEGORY_DETAIL",0': [{"data": {"series": [
+            {"name": name, "product_id": number, "user_level": level} for name, number, level in names]}}], "OTHER": {"data": 1}}
+        korean = "https://www.viu.com/ott/ma/en/category/865/Korean-Series"
+        self.pages = {
+            "https://www.viu.com/ott/ma/en": '<a href="/ott/ma/en/category/865/Korean-Series"> <a href="/ott/ma/en/category/718/Turkish-Series">',
+            korean: page(totalItems=5, fallback=series(("Connection", "14", 0), ("Taxi Driver - Season 3", "33", 2))),
+            f"{korean}?page=2": page(totalItems=5, fallback=series(("Taxi Driver S2 Special: Crew", "20", 0), ("Saeq Ojrah - Taxi Driver S3", "34", 2))),
+            f"{korean}?page=3": page(totalItems=5, fallback=series(("Saeq Ojrah - Taxi Driver S1", "16", 0))),
+            "https://www.viu.com/ott/ma/en/vod/14/": page(episodeOne={"product_id": "1"}, altProducts=[
+                {"languageFlagId": "6", "productId": "914", "copyrightValidCountryCodes": ["eg", "ma"]}]),
+            "https://www.viu.com/ott/ma/ar/vod/914/": page(episodeOne={"product_id": "901"}),
+            **{f"https://www.viu.com/ott/ma/en/vod/{n}/": page(episodeOne={"product_id": f"{n}1"}, altProducts=[
+                {"languageFlagId": "6", "productId": "7", "copyrightValidCountryCodes": ["ae"]}]) for n in (16, 33, 34)},
+        }
+        self.get = self.patch(viu, "fetch_page", side_effect=lambda url: self.pages.get(url, ""))
+
+    def find(self, name, season=1, country="KR", offers=()):
+        known = [{"content": {"productionCountries": [country]}, "offers": [{"package": {"clearName": o}} for o in offers]}]
+        return [(s.label.split(" (")[0], s.url.removeprefix("https://www.viu.com/ott/ma/"))
+                for s in sources.on_viu(Title(name, "series"), Episode(5, season=season), known, "MA")]
+
+    def test_series_are_found_and_start_at_the_first_episode(self):
+        self.assertEqual(self.find("Connection"), [("Viu — official, free with ads", "ar/vod/901/")])
+        self.assertEqual(self.find("Taxi Driver", 3), [("Viu — official, subscription", "en/vod/331/"),
+                                                       ("Viu with Arabic voices — official, subscription", "en/vod/341/")])
+        self.assertEqual(self.find("Taxi Driver"), [("Viu with Arabic voices — official, free with ads", "en/vod/161/")])
+        self.assertEqual(self.find("Taxi Driver", 2), [])  # only something about it
+        self.assertEqual(self.find("Connection", country="US"), [])  # another show with this name
+        self.assertEqual(self.find("Connection", offers=["Viu"]), [])  # JustWatch has it already
+
+    def test_the_list_is_kept(self):
+        self.assertEqual(len(viu.series("MA", "ko")), 5)
+        count = self.get.call_count
+        self.assertEqual(len(viu.series("MA", "ko")), 5)
+        self.assertEqual(self.get.call_count, count)
+
+    def test_countries_without_viu_and_broken_pages(self):
+        self.assertEqual(viu.series("FR", "ko"), [])
+        self.assertEqual(viu.series("MA", "tr"), [])  # its page can't be read
+        self.pages["https://www.viu.com/ott/ma/en/vod/14/"] = '<script id="__NEXT_DATA__">{oops</script>'
+        self.assertEqual(self.find("Connection"), [])
+        self.assertEqual(len(viu.series("MA", "ko")), 5)
+
+    def test_seasons_in_names(self):
+        for name, wanted in (("Taxi Driver - Season 3", ("Taxi Driver", 3)), ("Taxi Driver S2", ("Taxi Driver", 2)), ("School 2017", ("School 2017", 1)),
+                             ("Good Partner - S2", ("Good Partner", 2)), ("The K2", ("The K2", 1))):
+            self.assertEqual(viu.name_and_season(name), wanted)
 
 
 class MovCli(Quiet):

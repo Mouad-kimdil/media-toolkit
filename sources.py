@@ -5,6 +5,7 @@ Where a movie or an episode can be watched. Everything is searched at the same t
   YouTube            full-length uploads, also in several parts, including official channels
   Internet Archive   public feature films and classic series
   JustWatch          the official services that have it in your country (opens the browser)
+  Viu                one more official service, which JustWatch doesn't know everywhere (opens the browser)
 """
 
 import os
@@ -20,6 +21,7 @@ from typing import Callable
 import parts
 import settings
 import video_download
+import viu
 from arabic_subs import (ARABIC_LETTERS, JUSTWATCH, Captions, Episode, Title, fetch_json, parallel, parse_runtime,
                          simplify, spoken_minutes, subtitles_paused)
 from players import VIDEO_EXTENSIONS
@@ -331,7 +333,7 @@ def on_youtube(title: Title, episode: Episode | None, names: list[tuple[str, str
     else:
         queries = [f"{title.name} season {episode.season} episode {episode.number}"]
         if episode.season == 1:  # how channels name a series with a single season
-            queries.append(f"{title.name} EP{episode.number:02} full episode")
+            queries += [f"{title.name} EP{episode.number:02} full episode", f"{title.name} episode {episode.number}"]
     queries += local_queries(title, episode, names)
     official = official_queries(title, episode, names)
     found = parallel(_on_youtube, queries + official)
@@ -451,7 +453,8 @@ OFFERS = """
 query($country: Country!, $name: String!) {
   popularTitles(country: $country, first: 6, filter: {searchQuery: $name}) {
     edges { node {
-      content(country: $country, language: "en") { originalTitle productionCountries externalIds { imdbId } }
+      objectType
+      content(country: $country, language: "en") { title originalReleaseYear originalTitle productionCountries externalIds { imdbId } }
       arabic: content(country: $country, language: "ar") { title }
       offers(country: $country, platform: WEB) { monetizationType standardWebURL package { clearName } }
     } }
@@ -467,9 +470,23 @@ def on_justwatch(title: Title, country: str) -> list[dict]:
     if not title.imdb_id:
         return []
     data = fetch_json(JUSTWATCH, {"query": OFFERS, "variables": {"country": country, "name": title.name}})
-    edges = (((data or {}).get("data") or {}).get("popularTitles") or {}).get("edges") or []
-    return [e["node"] for e in edges
-            if ((e["node"].get("content") or {}).get("externalIds") or {}).get("imdbId") == title.imdb_id]
+    nodes = [e["node"] for e in (((data or {}).get("data") or {}).get("popularTitles") or {}).get("edges") or []]
+
+    def number(node: dict) -> str:
+        return ((node.get("content") or {}).get("externalIds") or {}).get("imdbId") or ""
+
+    def is_same(node: dict) -> bool:  # it has no IMDb number for some titles
+        about, kind = node.get("content") or {}, "MOVIE" if title.kind == "movie" else "SHOW"
+        return (not number(node) and node.get("objectType") == kind and _words(about.get("title") or "") == _words(title.name)
+                and str(about.get("originalReleaseYear")) == title.year[:4])
+
+    return [n for n in nodes if number(n) == title.imdb_id] or [n for n in nodes if is_same(n)][:1]
+
+
+def language_of(known: list[dict]) -> str:
+    """The original language of what JustWatch knows, if it's one of LANGUAGES."""
+    countries = (known[0]["content"].get("productionCountries") or []) if known else []
+    return next((LANGUAGES[c] for c in countries if c in LANGUAGES), "")
 
 
 def local_names(title: Title, known: list[dict]) -> list[tuple[str, str]]:
@@ -480,7 +497,7 @@ def local_names(title: Title, known: list[dict]) -> list[tuple[str, str]]:
     if title.anilist or not known:
         return []
     content = known[0]["content"]
-    language = next((LANGUAGES[c] for c in content.get("productionCountries") or [] if c in LANGUAGES), "")
+    language = language_of(known)
     names, seen = [], {_words(title.name)}
     original = re.sub(r"\s*\([^)]*\)", "", content.get("originalTitle") or "")  # "주몽 (Jumong)"
     for name, its in ((original, language), ((known[0].get("arabic") or {}).get("title") or "", "ar")):
@@ -514,6 +531,30 @@ def on_official_services(known: list[dict]) -> list[Source]:
     ]
 
 
+def on_viu(title: Title, episode: Episode | None, known: list[dict], country: str) -> list[Source]:
+    """
+    Viu has no years, so the language has to be right too. "Moon River" has the original voices, "Qadar Al Arwah - Moon
+    River" Arabic ones.
+    """
+    language = language_of(known)
+    listed = any((offer.get("package") or {}).get("clearName") == "Viu" for node in known for offer in node.get("offers") or [])
+    if not episode or title.anilist or listed or language not in viu.CATEGORIES:
+        return []
+    wanted, found = {_loose(name) for name in title.names}, {}
+    for series in viu.series(country, language):
+        name, season = viu.name_and_season(series["name"])
+        original = _loose(name) in wanted
+        if season == episode.season and (original or " - " in name and _loose(name.rsplit(" - ", 1)[1]) in wanted):
+            found.setdefault(original, series)
+    sources = []
+    for original in sorted(found, reverse=True):
+        if link := viu.first_episode(country, found[original]["id"]):
+            price = OFFER_KINDS["ADS" if found[original]["free"] else "FLATRATE"]
+            sources.append(Source(f"Viu{'' if original else ' with Arabic voices'} — official, {price} (opens in the browser, at episode 1)",
+                                  "browser", link))
+    return sources
+
+
 # ─── All together ────────────────────────────────────────────────────────────
 
 def get_country() -> str:
@@ -542,6 +583,7 @@ def find_sources(title: Title, episode: Episode | None, country: str, download: 
         lambda: on_youtube(title, episode, names, spoken.result),
         lambda: on_internet_archive(title, episode),
         lambda: on_official_services(known) if not download else [],
+        lambda: on_viu(title, episode, known, country or "US") if not download else [],
     ]
 
     def attempt(search) -> list[Source]:
@@ -552,14 +594,15 @@ def find_sources(title: Title, episode: Episode | None, country: str, download: 
             return []
 
     pool = ThreadPoolExecutor(len(searches))
-    computer, youtube, archive, services = [pool.submit(attempt, search) for search in searches]
+    computer, youtube, archive, services, on_viu_too = [pool.submit(attempt, search) for search in searches]
     found = [*computer.result(), *youtube.result()]
     try:
         found += archive.result(PATIENCE)
     except TimeoutError:
         print("  (The Internet Archive doesn't answer right now, so it was left out.)")
     pool.shutdown(wait=False)
-    return found + services.result()
+    official = services.result() + on_viu_too.result()
+    return found + sorted(official, key=lambda source: "official, free" not in source.label)
 
 
 def captions_of(info: dict) -> Captions:
