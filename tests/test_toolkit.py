@@ -1301,6 +1301,7 @@ class OwnVideo(Quiet):
         with open(job, "w", encoding="utf-8") as f:
             json.dump({"video": "v", "files": self.files, "sounds": sounds, "done": done}, f)
         self.patch(sys, "argv", ["fitting.py", job])
+        self.patch(fitting.shutil, "which", return_value="ffmpeg")  # not on every computer, and the sound is made up here
         fitting.main()
         return done
 
