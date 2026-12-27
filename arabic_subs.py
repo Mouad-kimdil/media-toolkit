@@ -192,8 +192,12 @@ def subtitle_links(subtitle_id: str, ask_again: float = KEEP_NONE, fresh: bool =
 
 
 def fetch_subtitle(url: str, arabic: bool) -> str | None:
-    """Download a subtitle. None if it isn't a subtitle file in the expected language."""
-    raw = _fetch(url)
+    """Download a subtitle (or read one of ours). None if it isn't a subtitle file in the expected language."""
+    if os.path.isabs(url):
+        with open(url, "rb") as f:
+            raw = f.read()
+    else:
+        raw = _fetch(url)
     if raw is None:
         return None
     for encoding in ("utf-8-sig", "cp1256" if arabic else "cp1252"):
@@ -289,6 +293,19 @@ def get_arabic(subtitle_id: str, captions: Captions | None = None, ask: bool = T
 
 def _digest(url: str) -> str:
     return hashlib.sha256(url.split("&expire=")[0].encode()).hexdigest()[:16]
+
+
+def joined_subtitle(urls: list[str], lengths: list[float], arabic: bool) -> str:
+    """One subtitle file for a video in several parts, from the subtitles of each part. Nothing if one is missing."""
+    texts = parallel(lambda url: fetch_subtitle(url, arabic), urls)
+    if not all(texts):
+        return ""
+    folder = _folder("video-" + _digest("".join(url.split("&expire=")[0] for url in urls)))
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "parts.srt")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(translate.join(texts, lengths))
+    return path
 
 
 def describe(files: list[str]) -> str:

@@ -34,6 +34,7 @@ import main
 import movies
 import my_list
 import numpy as np
+import parts
 import pdf_dark_mode
 import pdf_files
 import pdf_to_epub
@@ -56,7 +57,7 @@ import ui
 import video_download
 import video_subtitles
 import watch
-from arabic_subs import Episode, Title
+from arabic_subs import Captions, Episode, Title
 
 ARABIC_SRT = "1\n00:00:01,000 --> 00:00:02,000\nمرحبا\n"
 ENGLISH_SRT = "1\n00:00:05,000 --> 00:00:06,000\nHello\n"
@@ -250,6 +251,81 @@ class Sources(Quiet):
         self.patch(sources, "on_youtube", side_effect=RuntimeError("down"))
         self.patch(sources, "on_internet_archive", return_value=[sources.Source("A", "play")])
         self.assertEqual([s.label for s in sources.find_sources(self.anime, None, "MA", True)], ["A"])
+
+    def test_an_episode_in_parts(self):
+        def video(name, minutes=15, channel="tv"):
+            return {"title": name, "duration": minutes * 60, "url": f"u/{name}", "channel_id": channel, "channel": channel}
+        john = Title("Doctor John", "series", runtime=60)
+        name = "[CC/FULL] Doctor John EP05 ({}) | X"
+        whole = [video(name.format(p)) for p in ("3/4", "1/4", "4/4, FIN", "2/4")]
+        others = [video("Doctor John EP05 (1/4)", channel="fan"), video("Doctor John EP06 (2/4)"), video("Doctor John EP05 teaser")]
+        search = self.patch(sources, "_on_youtube", return_value=others + whole)
+        found = sources.on_youtube(john, Episode(5, season=1))
+        self.assertEqual([(s.kind, s.label) for s in found],
+                         [("parts", "YouTube — [CC/FULL] Doctor John EP05 | X (60 min in 4 parts, tv)")])
+        self.assertEqual([re.search(r"\d/\d", v["url"])[0] for v in sources.in_parts(whole, john, Episode(5, season=1))[0]],
+                         ["1/4", "2/4", "3/4", "4/4"])
+        search.return_value = [video("Doctor John Episode 5", 60, "someone"), *whole]
+        self.assertEqual([s.kind for s in sources.on_youtube(john, Episode(5, season=1))], ["parts", "play"])
+        # the same series, written in another way
+        self.assertEqual(len(sources.in_parts(whole, Title("The Dr. John", "series"), Episode(5, season=1))), 1)
+        self.assertEqual(sources.in_parts(whole, Title("Doctor Who", "series"), Episode(5, season=1)), [])
+        whole[0]["title"] = whole[0]["title"].replace("| X", "| Y")
+        self.assertEqual(len(sources.in_parts(whole, john, Episode(5, season=1))), 1)
+        # a missing part is looked for by its own name, and without it nothing is offered
+        search.side_effect = lambda query: whole if "CC/FULL" in query else whole[:3]
+        self.assertEqual(len(sources.on_youtube(john, Episode(5, season=1))), 1)
+        search.side_effect = lambda query: whole[:3]
+        self.assertEqual(sources.on_youtube(john, Episode(5, season=1)), [])
+        john.runtime = 0  # a single part must not look like a short episode
+        self.assertEqual(sources.on_youtube(john, Episode(5, season=1)), [])
+
+    def test_parts_play_as_one_video(self):
+        def part(n, sound="251"):
+            return {"duration": 10 * n, "requested_formats": [
+                {"url": f"v{n}?a=1&dur={10 * n}.5&b", "format_id": "399"}, {"url": f"é{n}", "format_id": sound}]}
+        both = [part(1), part(2, "140")]
+        self.assertEqual(parts.address(both), "edl://%17%v1?a=1&dur=10.5&b,length=10.5;%17%v2?a=1&dur=20.5&b,length=20.5"
+                                              ";!new_stream;%3%é1,length=10.5;%3%é2,length=20.5")
+        only = {"duration": 5, "formats": [{"url": "x", "vcodec": "h", "acodec": "a"}]}
+        self.assertEqual(parts.address([only, only]), "edl://%1%x,length=5.0;%1%x,length=5.0")
+        self.assertEqual(parts.address([part(1), only]), "")
+        self.patch(sources.video_download, "get_video_info", side_effect=lambda url: None if url == "gone" else part(1))
+        works = self.patch(parts, "_works", return_value=True)
+        self.assertEqual(watch.resolve(sources.Source("x", "parts", "a gone")), ("", {}))
+        self.assertEqual(len(watch.resolve(sources.Source("x", "parts", "a b"))[1]["parts"]), 2)
+        self.assertEqual(works.call_count, 4)  # picture and sound of both
+        works.return_value = False  # refused links are asked for again, once
+        self.assertEqual(len(parts.load(["a", "b"])), 2)
+        self.assertEqual(sources.video_download.get_video_info.call_count, 8)
+        sleep = self.patch(parts.time, "sleep")
+        self.patch(parts.time, "time", return_value=100)
+        early = part(1)
+        early["requested_formats"][1]["available_at"] = 103
+        parts.ready([early, part(2)])
+        sleep.assert_called_once_with(3)
+
+    def test_sound_of_a_part(self):
+        def track(name, language, giver, quality=3, codec="mp4a.40", note=""):
+            return {"format_id": name, "url": f"u?c={giver}&x", "language_preference": language, "quality": quality,
+                    "vcodec": "none", "acodec": codec, "format_note": note}
+        tracks = [track("139", 10, "TV", quality=2), track("english", 5, "TV"), track("right", 10, "TV"),
+                  track("drc", 10, "TV", quality=4, note="medium, DRC"), track("else", 10, "VISION"), track("opus", 10, "TV", codec="opus")]
+        picture = {"url": "p?a=1&c=TV", "format_id": "399"}
+        info = {"duration": 1, "formats": tracks, "requested_formats": [picture, tracks[-1]]}
+        self.assertEqual([s["format_id"] for s in parts._streams([info])[0]], ["399", "right"])
+        info["formats"] = tracks[-1:]
+        self.assertEqual([s["format_id"] for s in parts._streams([info])[0]], ["399", "opus"])
+
+    def test_subtitles_of_parts_are_joined(self):
+        self.patch(arabic_subs, "CACHE_DIR", self.dir)
+        texts = {"1": "1\n00:00:01,000 --> 00:00:12,000\n[سجن] مرحبا\n", "2": "WEBVTT\n\n00:02.000 --> 00:03.000\nنعم\n"}
+        self.patch(arabic_subs, "_fetch", side_effect=lambda url: texts.get(url, "").encode() or None)
+        both = [{"duration": 10, "formats": [{"url": "x", "vcodec": "h", "acodec": "a"}]}] * 2
+        found = parts.captions(both, [Captions(arabic="1"), Captions(arabic="2")])
+        with open(arabic_subs.get_arabic("", found)[0], encoding="utf-8") as f:
+            self.assertEqual(f.read(), "1\n00:00:01,000 --> 00:00:10,000\n[سجن] مرحبا\n\n2\n00:00:12,000 --> 00:00:13,000\nنعم\n")
+        self.assertEqual(parts.captions(both, [Captions(arabic="1"), Captions(arabic="3")]), Captions())
 
     def test_captions(self):
         track = lambda url: [{"ext": "json3", "url": "no"}, {"ext": "vtt", "url": url}]

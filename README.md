@@ -130,7 +130,7 @@ If none is found, the toolkit offers to install one for you.
 | Source | What it has |
 |--------|-------------|
 | **This computer** | Matching files in `Movies`, `Videos` and `Downloads` |
-| **YouTube** | Full-length films and episodes, including official anime channels (✓ = verified channel) |
+| **YouTube** | Full-length films and episodes, including official anime channels (✓ = verified channel). Episodes uploaded in several parts, such as the Korean series of [SBS World](https://www.youtube.com/channel/UCC9Z3xWtHUFNu8sZXf67skw), play and download as one video |
 | **Internet Archive** | Public feature films, mostly classics |
 | **Official services** | Netflix, Crunchyroll, Shahid… that have it in your country, opened in the browser |
 | **ani-cli** | Anime (if it lists several results, pick the matching one). If it finds nothing because it is old, the toolkit offers to update it |
@@ -249,6 +249,7 @@ Choose **0) Check-up**, or type `toolkit --check`, when something doesn't work. 
 | **position.py**, **position.lua** | Ask the player where it was stopped. |
 | **watch.py**, **picker.py** | The steps and menus both share. |
 | **sources.py** | Finds where a title can be watched. |
+| **parts.py** | Plays and saves an episode that was uploaded in several parts as one video. |
 | **arabic_subs.py** | Title and episode lists, Arabic subtitles. |
 | **video_subtitles.py**, **sync.py** | Arabic subtitles for your own files, and fitting their timing. |
 | **choose_look.py**, **subtitle_look.py** | Choosing how subtitles look, and telling the players. |

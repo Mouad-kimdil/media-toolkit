@@ -7,6 +7,7 @@ import webbrowser
 
 import following
 import history
+import parts
 import position
 import skip_songs
 import subtitle_look
@@ -41,6 +42,10 @@ def resolve(source: Source) -> tuple[str, dict]:
     """Turn a source into something playable: (link or path, details from yt-dlp)."""
     if source.kind == "file":
         return source.url, {}
+    if source.kind == "parts":
+        infos = parts.load(source.url.split())
+        target = parts.address(infos) if infos else ""
+        return (target, {"parts": infos}) if target else ("", {})
     if source.kind == "link":
         url = prompt("Paste the link").strip()
         url = video_download.normalize_url(url) if url else ""
@@ -88,6 +93,8 @@ def play(source: Source, subtitle_id: str, start: float = 0, anime: tuple[int, i
     if name == "mpv":
         # YouTube needs a JavaScript runtime to offer every quality
         cmd += [f"--ytdl-raw-options-append=js-runtimes={r}" for r in list(video_download.js_runtimes())[:1]]
+        if "parts" in info:  # its address is no title for a window
+            cmd.append(f"--force-media-title={source.label.removeprefix('YouTube — ')}")
         print("  Keys: j = next subtitle, z / Shift+z = shift its timing, f = full screen, q = quit.", flush=True)
     else:
         cmd.append("--play-and-exit")
@@ -211,11 +218,15 @@ def download(title: Title, picked: list[Episode | None], tools: list[Source], fo
         url, info = resolve(source)
         if not url:
             continue
-        quality = video_download.choose_quality(info["formats"]) if info.get("formats") else "best"
-        opts = video_download.build_single_video_opts(info, folder, "mp4", quality)
         name = safe_filename(file_name(title, episode))
-        opts["outtmpl"] = os.path.join(folder, name.replace("%", "%%") + ".%(ext)s")
-        if not video_download.run_download(url, opts):
+        if "parts" in info:
+            saved = parts.save(info["parts"], folder, name)
+        else:
+            quality = video_download.choose_quality(info["formats"]) if info.get("formats") else "best"
+            opts = video_download.build_single_video_opts(info, folder, "mp4", quality)
+            opts["outtmpl"] = os.path.join(folder, name.replace("%", "%%") + ".%(ext)s")
+            saved = video_download.run_download(url, opts)
+        if not saved:
             print("  The download failed (see the error above).")
             continue
         for file in new_videos(folder, before) or [f for f in list_videos(folder) if os.path.splitext(f)[0] == name]:

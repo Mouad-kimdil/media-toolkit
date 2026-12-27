@@ -95,7 +95,7 @@ def _clean(text: str) -> str:
     return "\n".join(line for line in lines if re.search(r"\w", line) and not re.search("[♪♫#]", line))
 
 
-def parse_cues(text: str) -> list[Cue]:
+def parse_cues(text: str, clean=_clean) -> list[Cue]:
     """Read SRT, WebVTT or ASS subtitles."""
     cues = []
     if "[Script Info]" in text:
@@ -103,19 +103,28 @@ def parse_cues(text: str) -> list[Cue]:
             fields = line.split(",", 9)
             # Positioned or drawn lines are on-screen signs and karaoke, not dialogue.
             if line.startswith("Dialogue:") and len(fields) == 10 and not re.search(r"\\(pos|move|p\d|k)", fields[9]):
-                cues.append((_seconds(fields[1]), _seconds(fields[2]), _clean(fields[9])))
+                cues.append((_seconds(fields[1]), _seconds(fields[2]), clean(fields[9])))
     else:
         time = r"((?:\d+:)?\d+:\d+[.,]\d+)"
         blocks = re.split(rf"^{time}[ \t]*-->[ \t]*{time}.*$", text.replace("\r", ""), flags=re.M)
         for start, end, body in zip(blocks[1::3], blocks[2::3], blocks[3::3]):
             body = re.sub(r"\n\s*\d+\s*$", "", body.rstrip())  # the next cue's number
-            cues.append((_seconds(start), _seconds(end), _clean(body)))
+            cues.append((_seconds(start), _seconds(end), clean(body)))
     cues = sorted(c for c in cues if c[2])
     return [c for i, c in enumerate(cues) if i == 0 or c != cues[i - 1]]
 
 
 def to_srt(cues: list[Cue]) -> str:
     return "\n".join(f"{i}\n{_stamp(a)} --> {_stamp(b)}\n{t}\n" for i, (a, b, t) in enumerate(cues, 1))
+
+
+def join(texts: list[str], lengths: list[float]) -> str:
+    """One SRT for videos that are played one after the other, from the subtitles of each."""
+    cues, start = [], 0.0
+    for text, length in zip(texts, lengths):
+        cues += [(start + a, start + min(b, length), t) for a, b, t in parse_cues(text, str.strip) if a < length]
+        start += length
+    return to_srt(cues)
 
 
 # ─── Translation ─────────────────────────────────────────────────────────────

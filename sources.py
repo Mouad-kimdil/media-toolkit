@@ -2,7 +2,7 @@
 Where a movie or an episode can be watched. Everything is searched at the same time:
 
   this computer      video files in Movies, Videos and Downloads
-  YouTube            full-length uploads, including official anime channels
+  YouTube            full-length uploads, also in several parts, including official channels
   Internet Archive   public feature films
   JustWatch          the official services that have it in your country (opens the browser)
 """
@@ -15,6 +15,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Callable
 
+import parts
 import settings
 import video_download
 from arabic_subs import Captions, Episode, Title, fetch_json, parallel, parse_runtime, simplify
@@ -32,11 +33,13 @@ NOT_THE_REAL_THING = (
 EPISODE_WORDS = r"(?<![^\W\d_])(?:episode|épisode|episodio|eps?|e|الحلقة|حلقة|第)\s*[.#:-]?\s*|#\s*"
 SEASON_WORDS = r"(?<![^\W\d_])(?:season|saison|الموسم)\s*|(?<![^\W_])s(?=\d{1,2}(?:\b|\s*e))"
 
+PART = re.compile(r"[(\[]\s*(\d)\s*/\s*(\d)\b[^)\]]*[)\]]")  # "(2/4)", "(4/4, FIN)"
+
 
 @dataclass
 class Source:
     label: str
-    kind: str  # "play" (our player), "file", "browser", "link" (ask for one) or "tool" (ani-cli, mov-cli)
+    kind: str  # "play" (our player), "parts" (the same, several links), "file", "browser", "link" (ask for one) or "tool" (ani-cli, mov-cli)
     url: str = ""
     run: Callable | None = None  # for "tool"
 
@@ -45,6 +48,11 @@ class Source:
 
 def _words(text: str) -> str:
     return " " + " ".join(re.findall(r"[^\W_]+", text.lower().replace("×", " x "))) + " "
+
+
+def _loose(text: str) -> str:
+    """For names that are written in several ways: "Dr. Stranger" and "Doctor Stranger", "The Master's Sun"."""
+    return " ".join({"dr": "doctor"}.get(w, w) for w in _words(text).split() if w not in ("the", "a", "an"))
 
 
 def names_match(names: list[str], text: str) -> bool:
@@ -121,6 +129,30 @@ def on_this_computer(title: Title, episode: Episode | None) -> list[Source]:
     return found[:5]
 
 
+def _on_youtube(query: str) -> list[dict]:
+    found = video_download.get_video_info(f"ytsearch25:{query}", playlist=True)
+    return [v for v in (found or {}).get("entries") or [] if v]
+
+
+def in_parts(videos: list[dict], title: Title, episode: Episode | None) -> list[list[dict]]:
+    """
+    Uploads of this movie or episode in several parts. Some parts may be missing. The name may differ a little,
+    because a channel, a number of parts and a total length that all fit are already a good sign.
+    """
+    loose = Title(_loose(title.name) or title.name, title.kind, runtime=title.runtime, anilist=title.anilist,
+                  other_names=[_loose(n) for n in title.names], rivals=[_loose(n) for n in title.rivals])
+    uploads: dict[tuple, dict[int, dict]] = {}
+    for video in videos:
+        name = video.get("title") or ""
+        part = PART.search(name)
+        if part and is_wanted(_loose(PART.sub(" ", name)), loose, episode):
+            number, count = map(int, part.groups())
+            if 1 <= number <= count > 1:
+                start = _words(name[:part.start()])  # what comes after the number is not always the same
+                uploads.setdefault((video.get("channel_id"), start, count), {}).setdefault(number, video)
+    return [[found.get(n) for n in range(1, count + 1)] for (_, _, count), found in uploads.items()]
+
+
 def on_youtube(title: Title, episode: Episode | None) -> list[Source]:
     if not episode:
         queries = [f"{title.name} {title.year} full movie"]
@@ -128,18 +160,31 @@ def on_youtube(title: Title, episode: Episode | None) -> list[Source]:
         queries = [f"{name} episode {episode.number}" for name in title.names[:2]]
     else:
         queries = [f"{title.name} season {episode.season} episode {episode.number}"]
-    results = parallel(lambda q: video_download.get_video_info(f"ytsearch25:{q}", playlist=True), queries)
+        if episode.season == 1:  # how channels name a series with a single season
+            queries.append(f"{title.name} EP{episode.number:02} full episode")
+    results = [v for found in parallel(_on_youtube, queries) for v in found]
+    uploads = in_parts(results, title, episode)
+    if uploads and not any(all(upload) for upload in uploads):  # look for the missing parts by their own name
+        name = next(v["title"] for v in uploads[0] if v)
+        uploads = in_parts(results + _on_youtube(PART.sub(" ", name)), title, episode)
     videos = {}
-    for info in results:
-        for v in (info or {}).get("entries") or []:
-            minutes = (v.get("duration") or 0) / 60 if v else 0
-            if v and is_wanted(v.get("title") or "", title, episode) and length_fits(minutes, title, episode):
-                videos[v["url"]] = v
-    # Verified channels first: that's where the rights holders publish.
-    ranked = sorted(videos.values(), key=lambda v: not v.get("channel_is_verified"))
+    for v in results:
+        minutes = (v.get("duration") or 0) / 60
+        name = v.get("title") or ""
+        if not PART.search(name) and is_wanted(name, title, episode) and length_fits(minutes, title, episode):
+            videos[v["url"]] = v
+    for upload in uploads:
+        seconds = sum(v.get("duration") or 0 for v in upload if v)
+        if all(upload) and length_fits(seconds / 60, title, episode):
+            whole = " ".join(PART.sub(" ", upload[0]["title"]).split())
+            links = " ".join(v["url"] for v in upload)
+            videos[links] = {**upload[0], "title": whole, "url": links, "duration": seconds, "parts": f" in {len(upload)} parts"}
+    # Verified channels first: that's where the rights holders publish. Broadcasters often use several parts.
+    ranked = sorted(videos.values(), key=lambda v: (not v.get("channel_is_verified"), "parts" not in v))
     return [
-        Source(f"YouTube — {v['title']} ({v['duration'] / 60:.0f} min, {v.get('channel') or '?'}"
-               f"{' ✓' if v.get('channel_is_verified') else ''})", "play", v["url"])
+        Source(f"YouTube — {v['title']} ({v['duration'] / 60:.0f} min{v.get('parts', '')}, "
+               f"{(v.get('channel') or '?').strip()}{' ✓' if v.get('channel_is_verified') else ''})",
+               "parts" if "parts" in v else "play", v["url"])
         for v in ranked[:6]
     ]
 
@@ -259,6 +304,8 @@ def find_sources(title: Title, episode: Episode | None, country: str, download: 
 
 def captions_of(info: dict) -> Captions:
     """The subtitles a video site offers for a video."""
+    if "parts" in info:
+        return parts.captions(info["parts"], [captions_of(part) for part in info["parts"]])
     def pick(tracks: dict, *languages: str) -> str:
         for language in languages:
             for code, formats in (tracks or {}).items():

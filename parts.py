@@ -1,0 +1,135 @@
+"""An episode or a movie that a channel uploaded in several parts, played and saved as one video."""
+
+import os
+import re
+import subprocess
+import tempfile
+import time
+import urllib.request
+
+import video_download
+from arabic_subs import Captions, joined_subtitle, parallel
+
+
+def _works(url: str) -> bool:
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"Range": "bytes=0-99"}), timeout=10):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
+def ready(infos: list[dict]) -> bool:
+    """Wait until the site lets the links be used (a few seconds after giving them), then try them."""
+    streams = [stream for part in _streams(infos) for stream in part]
+    time.sleep(min(20, max(0, max((s.get("available_at") or 0 for s in streams), default=0) - time.time())))
+    return all(parallel(_works, [s["url"] for s in streams]))
+
+
+def load(urls: list[str]) -> list[dict]:
+    """What yt-dlp knows about every part, or nothing if one of them can't be opened."""
+    print(f"  Opening {len(urls)} parts…")
+    infos = parallel(video_download.get_video_info, urls)
+    if all(infos) and not ready(infos):  # YouTube sometimes refuses a new link: ask for other ones, once
+        infos = parallel(video_download.get_video_info, urls)
+        if all(infos):
+            ready(infos)
+    for number, (url, info) in enumerate(zip(urls, infos), 1):
+        if not info:
+            print(f"  Part {number} can't be opened here now. Try again later, or watch that part in your browser: {url}")
+    return infos if all(infos) else []
+
+
+def _giver(stream: dict) -> str:
+    """Which of YouTube's own players a link was made for."""
+    return "".join(re.findall(r"[?&]c=(\w+)", stream["url"])[:1])
+
+
+def _sound(info: dict, picture: dict, other: dict) -> dict:
+    """
+    The sound for a part: never a dubbed one if there is an original, the same format in every part, and
+    if possible made for the same player as the picture (mpv is often refused when they are mixed).
+    """
+    tracks = [f for f in info.get("formats") or [] if f.get("vcodec") == "none"
+              and (f.get("acodec") or "").startswith("mp4a") and "DRC" not in (f.get("format_note") or "")]
+    return max(tracks, default=other, key=lambda f: (f.get("language_preference") or -1, f.get("quality") or 0,
+                                                     _giver(f) == _giver(picture)))
+
+
+def _streams(infos: list[dict]) -> list[list[dict]]:
+    """The streams to play of every part: picture and sound apart, or together if a part has nothing else."""
+    apart = [info.get("requested_formats") or [] for info in infos]
+    if all(len(streams) == 2 for streams in apart):
+        return [[picture, _sound(info, picture, sound)] for info, (picture, sound) in zip(infos, apart)]
+    together = [[f for f in info.get("formats") or [] if "none" not in (f.get("vcodec"), f.get("acodec"))][-1:]
+                for info in infos]
+    return together if all(together) else []
+
+
+def _length(info: dict, stream: dict) -> float:
+    exact = re.search(r"[?&]dur=(\d+\.\d+)", stream["url"])  # yt-dlp only gives whole seconds
+    return float(exact.group(1)) if exact else float(info["duration"])
+
+
+def lengths(infos: list[dict]) -> list[float]:
+    return [_length(info, streams[0]) for info, streams in zip(infos, _streams(infos))]
+
+
+def address(infos: list[dict]) -> str:
+    """One address that mpv plays as a single long video. Nothing if the parts can't be put together."""
+    streams = _streams(infos)
+    if not streams:
+        return ""
+    tracks = []
+    for track in zip(*streams):
+        tracks.append(";".join(f"%{len(stream['url'].encode())}%{stream['url']},length={length}"
+                               for stream, length in zip(track, lengths(infos))))
+    return "edl://" + ";!new_stream;".join(tracks)
+
+
+def captions(infos: list[dict], each: list[Captions]) -> Captions:
+    """The best kind of subtitles that every part has, put together."""
+    for kind in ("arabic", "english", "arabic_auto"):
+        links = [getattr(own, kind) for own in each]
+        if all(links) and (path := joined_subtitle(links, lengths(infos), arabic=kind != "english")):
+            return Captions(**{kind: path})
+    return Captions()
+
+
+def _common_formats(infos: list[dict]) -> list[dict]:
+    """Formats that every part has, with the size of all parts together. Only equal ones can be joined."""
+    every = [{f["format_id"]: f for f in info.get("formats") or []} for info in infos]
+    common = []
+    for name, stream in every[0].items():
+        if all(name in formats for formats in every):
+            sizes = [formats[name].get("filesize") or formats[name].get("filesize_approx") for formats in every]
+            common.append({**stream, "filesize": sum(sizes) if all(sizes) else None, "filesize_approx": None})
+    return common
+
+
+def save(infos: list[dict], folder: str, name: str) -> bool:
+    """Download every part and join them into "<name>.mp4"."""
+    target = os.path.join(folder, f"{name}.mp4")
+    if os.path.exists(target):
+        print("  It's already in that folder.")
+        return True
+    formats = _common_formats(infos)
+    quality = video_download.choose_quality(formats)
+    if quality == "best" and (options := video_download.quality_options(formats)):
+        quality = options[0]["format_id"]
+    with tempfile.TemporaryDirectory(prefix=".parts-", dir=folder) as temporary:
+        listing = os.path.join(temporary, "parts.txt")
+        with open(listing, "w", encoding="utf-8") as f:
+            for number, (info, length) in enumerate(zip(infos, lengths(infos)), 1):
+                print(f"\n  Part {number} of {len(infos)}")
+                opts = video_download.build_single_video_opts({**info, "formats": formats}, temporary, "mp4", quality)
+                opts["outtmpl"] = os.path.join(temporary.replace("%", "%%"), f"{number}.%(ext)s")
+                if not video_download.run_download(info["webpage_url"], opts):
+                    return False
+                f.write(f"file '{number}.mp4'\nduration {length}\n")
+        joined = os.path.join(temporary, "joined.mp4")
+        done = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-f", "concat", "-i", listing, "-c", "copy",
+                               "-movflags", "+faststart", joined])
+        if done.returncode == 0:
+            os.replace(joined, target)
+        return done.returncode == 0
