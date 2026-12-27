@@ -31,6 +31,7 @@ On first run, the script creates a virtual environment, installs dependencies, a
 |---|--------|-------------|
 | 1 | Watch movies / series | Search by name → pick a source → watch or download with Arabic subtitles |
 | 2 | Watch anime | Same, with every aired episode; also uses ani-cli |
+| w | Watch a link | A video, or the playlist of a whole series, with Arabic subtitles |
 | 3 | Download videos | Paste one link, a playlist or a list of links → MP4/MP3 (yt-dlp) |
 | 4 | Convert PDF to text | Extract all text to a `.txt` file |
 | 5 | Convert PDF to dark | Create a dark-mode version of a PDF |
@@ -131,13 +132,20 @@ If none is found, the toolkit offers to install one for you.
 |--------|-------------|
 | **This computer** | Matching files in `Movies`, `Videos` and `Downloads` |
 | **YouTube** | Full-length films and episodes, including official anime channels (✓ = verified channel). Episodes uploaded in several parts, such as the Korean series of [SBS World](https://www.youtube.com/channel/UCC9Z3xWtHUFNu8sZXf67skw), play and download as one video |
-| **Internet Archive** | Public feature films, mostly classics |
+| **Internet Archive** | Public feature films and classic series |
 | **Official services** | Netflix, Crunchyroll, Shahid… that have it in your country, opened in the browser |
 | **ani-cli** | Anime (if it lists several results, pick the matching one). If it finds nothing because it is old, the toolkit offers to update it |
 | **mov-cli** | Only shown once you add a [source plugin](https://github.com/mov-cli/mov-cli/wiki#plugins), for example for your own Jellyfin or Plex server |
-| **Paste a link** | Any page yt-dlp supports, or a direct video address |
+
+The search also uses the original and the Arabic name of a title (`Çukur 2. Bölüm`, `مسلسل الحفرة الحلقة 2`), because channels rarely use the English one. Videos without ✓ were uploaded by anyone, so look at the name before you pick one.
 
 Your country is asked once and kept in `~/.config/media-toolkit/settings.json`.
+
+### Your own links
+
+If you already have a link, choose **w) Watch a link** in the main menu, or **l) I have my own link** below the sources. Any page yt-dlp supports works.
+
+The best thing to paste is the **playlist of a whole series**: the toolkit finds the episode in it, and remembers it, so from then on every episode shows up as “Your list”. You paste it once per season. The lists are kept in `~/.config/media-toolkit/links.json`.
 
 ### Arabic subtitles
 
@@ -249,7 +257,8 @@ Choose **0) Check-up**, or type `toolkit --check`, when something doesn't work. 
 | **position.py**, **position.lua** | Ask the player where it was stopped. |
 | **watch.py**, **picker.py** | The steps and menus both share. |
 | **sources.py** | Finds where a title can be watched. |
-| **parts.py** | Plays and saves an episode that was uploaded in several parts as one video. |
+| **watch_link.py**, **my_links.py** | Watching your own links, and remembering the playlist of a series. |
+| **parts.py** | Opens YouTube videos, and joins an episode that was uploaded in several parts. |
 | **arabic_subs.py** | Title and episode lists, Arabic subtitles. |
 | **video_subtitles.py**, **sync.py** | Arabic subtitles for your own files, and fitting their timing. |
 | **choose_look.py**, **subtitle_look.py** | Choosing how subtitles look, and telling the players. |
@@ -280,7 +289,7 @@ First try `toolkit --check` (or `./run.sh --check`): it finds most of these by i
 | Issue | What to do |
 |-------|------------|
 | **“Python 3.10 or newer is required”** | `brew install python3` or your distro’s package. |
-| **A title only shows official services, or nothing** | No free source has it. Use one of those services, paste a link, or play your own file with the saved subtitles. |
+| **A title only shows official services, or nothing** | No free source has it. Use one of those services, paste the playlist of the series with **l**, or play your own file with the saved subtitles. |
 | **Subtitles are out of sync** | In mpv: `j` for another version, `z` / `Shift+z` to shift the timing. In VLC: `g` / `h`. |
 | **“ani-cli is not installed”** | Install ani-cli (see [Installing ani-cli](#installing-ani-cli)). |
 | **“No video player found”** | Install mpv (see [Video player](#video-player-for-movies--anime)). |

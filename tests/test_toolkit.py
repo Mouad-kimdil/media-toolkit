@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -32,6 +33,7 @@ import following
 import history
 import main
 import movies
+import my_links
 import my_list
 import numpy as np
 import parts
@@ -57,6 +59,7 @@ import ui
 import video_download
 import video_subtitles
 import watch
+import watch_link
 from arabic_subs import Captions, Episode, Title
 
 ARABIC_SRT = "1\n00:00:01,000 --> 00:00:02,000\nمرحبا\n"
@@ -220,6 +223,84 @@ class Sources(Quiet):
         ):
             self.assertEqual(sources.episode_in(text), expected, text)
 
+    def test_episode_numbers_in_other_languages(self):
+        for text, expected in (
+            ("Diriliş Ertuğrul 27. Bölüm", (None, {27})), ("Çukur 2. Sezon 5. Bölüm", (2, {5})), ("꽃보다 남자 2회", (None, {2})),
+            ("如懿傳 第1季 第5集", (1, {5})), ("La casa de papel temporada 2 capítulo 3", (2, {3})),
+            ("باب الحارة الجزء الثاني الحلقة 3 الثالثة", (2, {3})), ("الهيبة الحلقة الثانية عشرة", (None, {12})),
+            ("الحلقة الثانية والعشرون", (None, set())), ("الحلقه ٥", (None, {5})), ("باب الحارة ج2 ح5", (2, {5})),
+        ):
+            self.assertEqual(sources.episode_in(text), expected, text)
+
+    def test_spelling_does_not_matter(self):
+        for name, text in (("قيامة أرطغرل", "مسلسل قيامه ارطغرل"), ("Diriliş: Ertuğrul", "DİRİLİŞ ERTUGRUL"), ("琅琊榜", "琅琊榜第2集")):
+            self.assertTrue(sources.names_match([name], text), text)
+        self.assertFalse(sources.names_match(["坑"], "坑王驾到"))
+
+    def test_seasons_without_the_word(self):
+        gate = Title("The Gate", "series", other_names=["باب الحارة", "Kapı"], runtime=45,
+                     episodes=[Episode(n, season=s) for s in (1, 2) for n in range(1, 31)])
+        first, later = gate.episodes[1], gate.episodes[32]
+        wanted = lambda text, episode: sources.is_wanted(text, gate, episode)
+        self.assertTrue(wanted("مسلسل باب الحارة الحلقة 2", first))
+        self.assertFalse(wanted("مسلسل باب الحارة 10 - الحلقة 2", first))
+        self.assertTrue(wanted("Kapı 2. Bölüm", first))
+        self.assertTrue(wanted("مسلسل باب الحارة 2 الحلقة 3", later))
+        self.assertTrue(wanted("Kapı 33. Bölüm", later))  # counted through all seasons
+        self.assertFalse(wanted("Kapı 3. Bölüm", later))
+        self.assertFalse(wanted("Kapı 2. Bölüm Fragmanı", first))
+
+    def test_something_else_with_the_same_name(self):
+        fire = Title("Nirvana in Fire", "series", year="2015", runtime=45)
+        self.assertFalse(sources.is_wanted("[Nirvana in Fire II] Episode 02", fire, Episode(2)))
+        self.assertFalse(sources.is_wanted('[FF] "Nirvana in Fire" || EPISODE 2', fire, Episode(2)))
+        other = {"title": "Nirvana in Fire 2022 Episode 2", "duration": 2700, "url": "other", "channel_is_verified": True}
+        self.patch(sources, "_on_youtube", return_value=[other, {"title": "Nirvana in Fire Episode 2", "duration": 2700, "url": "it"}])
+        self.assertEqual([s.url for s in sources.on_youtube(fire, Episode(2))], ["it", "other"])
+        self.assertFalse(sources._other_year("Blade Runner 2049 (2017)", Title("Blade Runner 2049", "movie", year="2017")))
+        self.assertFalse(sources._other_year("2012 full movie", Title("2012", "movie", year="2009")))
+
+    def test_original_and_arabic_names(self):
+        def known(original, arabic, *countries):
+            return [{"content": {"originalTitle": original, "productionCountries": list(countries)}, "arabic": {"title": arabic}}]
+        pit = Title("The Pit", "series", episodes=[Episode(n, season=s) for s in (1, 2) for n in (1, 2)])
+        names = sources.local_names(pit, known("Çukur", "الحفرة", "TR"))
+        self.assertEqual((names, pit.other_names), ([("Çukur", "tr"), ("الحفرة", "ar")], ["Çukur", "الحفرة"]))
+        self.assertEqual(sources.local_names(pit, known("Çukur", "الحفرة", "TR")), names)  # also the second time
+        self.assertEqual(sources.local_queries(pit, pit.episodes[1], names), ["Çukur 2. Bölüm", "الحفرة الحلقة 2"])
+        self.assertEqual(sources.local_queries(pit, pit.episodes[3], names), ["Çukur 4. Bölüm", "الحفرة الجزء 2 الحلقة 2"])
+        self.assertEqual(sources.local_queries(pit, None, names), ["Çukur tek parça", "الحفرة فيلم كامل"])
+        self.assertEqual(sources.local_names(Title("Lost", "series"), known("Lost", "Lost", "US")), [])
+        self.assertEqual(sources.local_names(self.anime, known("ナルト", "ناروتو", "JP")), [])
+
+    def test_original_sound_comes_before_other_dubs(self):
+        video = lambda name, seen=True: {"title": name, "duration": 2700, "url": name, "channel": "tv", "channel_is_verified": seen}
+        self.patch(sources, "_on_youtube", return_value=[
+            video("Lost Episode 1 Hindi Dubbed"), video("Lost Episode 1 fan", False), video("Lost Episode 1"), video("Lost Episode 1 Hindi مدبلج")])
+        found = sources.on_youtube(Title("Lost", "series", runtime=45), Episode(1))
+        self.assertEqual([s.url for s in found],
+                         ["Lost Episode 1", "Lost Episode 1 Hindi مدبلج", "Lost Episode 1 Hindi Dubbed", "Lost Episode 1 fan"])
+
+    def test_a_stalled_archive_does_not_hold_up_the_rest(self):
+        stalled = threading.Event()
+        self.addCleanup(stalled.set)
+        self.patch(sources, "PATIENCE", 0.05)
+        self.patch(sources, "fetch_json", return_value=None)
+        self.patch(sources, "on_this_computer", return_value=[])
+        self.patch(sources, "on_youtube", return_value=[sources.Source("it", "play", "it")])
+        self.patch(sources, "on_internet_archive", lambda *args: stalled.wait(5) and [])
+        started = time.time()
+        self.assertEqual([s.url for s in sources.find_sources(Title("Show", "series"), Episode(1), "MA", False)], ["it"])
+        self.assertLess(time.time() - started, 3)
+
+    def test_classic_series(self):
+        items = [{"identifier": "Bonanza_Ep02", "title": "Bonanza: Death on Sun Mountain"}, {"identifier": "x1", "title": "Bonanza - The Newcomers"},
+                 {"identifier": "x2", "title": "Making Bonanza Ep02"}, {"identifier": "Bonanza_Ep12", "title": "Bonanza"}]
+        self.patch(sources, "fetch_json", return_value={"response": {"docs": items}})
+        find = lambda episode: [s.url for s in sources.on_internet_archive(Title("The Bonanza", "series"), episode)]
+        self.assertEqual(find(Episode(2)), ["Bonanza_Ep02"])
+        self.assertEqual(find(Episode(3, name="The Newcomers")), ["x1"])
+
     def test_anime_videos(self):
         wanted = lambda text: sources.is_wanted(text, self.anime, Episode(5, season=1))
         self.assertTrue(wanted("NARUTO VF - EP05 - Recalés ?"))
@@ -304,6 +385,22 @@ class Sources(Quiet):
         early["requested_formats"][1]["available_at"] = 103
         parts.ready([early, part(2)])
         sleep.assert_called_once_with(3)
+
+    def test_a_normal_video_is_opened_the_same_way(self):
+        stream = lambda name, **more: {"format_id": name, "url": name, "protocol": "https", **more}
+        picture = lambda height: stream(f"p{height}", height=height, acodec="none", vcodec="vp9")
+        info = {"extractor_key": "Youtube", "duration": 5, "webpage_url": "page", "formats": [picture(720), picture(1080), picture(2160)],
+                "requested_formats": [picture(2160), stream("sound")]}
+        works = self.patch(parts, "_works", return_value=True)
+        self.assertEqual(parts.single(info), "edl://%5%p1080,length=5.0;!new_stream;%5%sound,length=5.0")
+        info["requested_formats"][0] = {**picture(1080), "url": "list.m3u8", "protocol": "m3u8_native"}
+        self.assertIn("p1080", parts.single(info))
+        self.assertEqual(parts.single({**info, "extractor_key": "Vimeo"}), "")
+        self.assertEqual(parts.single({**info, "requested_formats": [picture(720), {**stream("sound"), "protocol": "m3u8_native"}]}), "")
+        works.return_value = False
+        self.patch(video_download, "get_video_info", return_value=info)
+        self.assertEqual(parts.single(info), "")  # mpv may try it its own way
+        self.assertEqual(parts.single({}), "")
 
     def test_sound_of_a_part(self):
         def track(name, language, giver, quality=3, codec="mp4a.40", note=""):
@@ -425,13 +522,107 @@ class OldAniCli(Quiet):
         self.assertEqual([call.args[0][2] for call in run.mock_calls if call.args], ["-q", "-U", "-q"])
 
 
+class OwnLinks(Quiet):
+    def setUp(self):
+        super().setUp()
+        self.patch(my_links, "FILE", os.path.join(self.dir, "links.json"))
+        self.show = Title("Show", "series", imdb_id="tt1", episodes=[Episode(n, season=s) for s in (1, 2) for n in (1, 2, 3)])
+        self.lists = {"https://a/list": self.playlist("Show E1", "Show E3", "Show E2")}
+        self.patch(video_download, "get_video_info", lambda url, **more: self.lists.get(url))
+
+    def playlist(self, *names):
+        return {"_type": "playlist", "title": "Show", "entries": [{"title": n, "url": f"https://v/{n}"} for n in names]}
+
+    def answers(self, *given):
+        self.patch(builtins, "input", mock.Mock(side_effect=given))
+
+    def test_a_list_is_pasted_once(self):
+        self.answers("https://a/list")
+        found = my_links.ask(self.show, self.show.episodes[1])
+        self.assertEqual((found.kind, found.url), ("play", "https://v/Show E2"))
+        self.assertEqual([s.url for s in my_links.find(self.show, self.show.episodes[2])], ["https://v/Show E3"])
+        self.assertEqual(my_links.find(self.show, self.show.episodes[4]), [])  # season 2 is another list
+        self.assertEqual(my_links.find(Title("Other", "series", imdb_id="tt2"), Episode(1)), [])
+
+    def test_a_list_without_numbers(self):
+        videos = my_links.videos_of(self.playlist("Pilot", "The Fall"))
+        self.assertEqual(my_links.the_right_one(videos, self.show, Episode(2), 1)["title"], "The Fall")
+        self.assertIsNone(my_links.the_right_one(videos, self.show, Episode(3), 1))
+        self.lists["https://a/list"] = self.playlist("Show E7", "Special")
+        self.answers("https://a/list", "9", "2")
+        self.assertEqual(my_links.ask(self.show, self.show.episodes[0]).url, "https://v/Special")
+
+    def test_names_of_videos(self):
+        for text, expected in (
+            ("Çukur 2. Bölüm", ("Çukur", "", None, 2)), ("Tüm Sezonlar - Çukur", ("Çukur", "", None, None)),
+            ("ENG SUB《陈情令 The Untamed》EP02——主演：肖战", ("The Untamed", "", None, 2)),
+            ("[ENG SUB] EP. 02 The Story of  Yanxi Palace", ("The Story of Yanxi Palace", "", None, 2)),
+            ("مسلسل الهيبة | الحلقة 2 | بطولة تيم حسن - FULL HD", ("الهيبة", "", None, 2)),
+            ("مسلسل باب الحارة الجزء الثاني الحلقة 3 الثالثة", ("باب الحارة", "", 2, 3)),
+            ("Night of the Living Dead | Full Movie (1968)", ("Night of the Living Dead", "1968", None, None)),
+            ("The Adventures of Robin Hood (1955) S1E2 'The Moneylender'", ("The Adventures of Robin Hood", "1955", 1, 2)),
+        ):
+            name = watch_link.name_of(text)
+            self.assertEqual((name.title, name.year, name.season, name.episode), expected)
+
+    def test_a_link_copied_from_a_mix(self):
+        opened = []
+        self.patch(video_download, "get_video_info", lambda url, **more: opened.append(url))
+        for url in ("youtube.com/watch?v=x&list=RDx&start_radio=1", "https://youtu.be/x?list=WL&t=5", "https://a/watch?v=x&list=PLx", "https://a/playlist?list=RDx"):
+            my_links.open_link(url)
+        self.assertEqual(opened, ["https://youtube.com/watch?v=x&start_radio=1", "https://youtu.be/x?t=5", "https://a/watch?v=x&list=PLx", "https://a/playlist?list=RDx"])
+
+    def test_a_list_of_all_seasons(self):
+        videos = [{"title": f"Show {n}. Bölüm", "url": str(n), "duration": 7000} for n in range(1, 7)]
+        videos.insert(0, {"title": "Show 5. Bölüm Fragmanı", "url": "trailer", "duration": 60})
+        pick = lambda index, season: my_links.the_right_one(videos, self.show, self.show.episodes[index], season)["url"]
+        self.assertEqual([pick(1, 1), pick(4, 1), pick(4, 2)], ["2", "5", "5"])
+        self.assertEqual(my_links.the_right_one(videos[1:4], self.show, self.show.episodes[4], 2)["url"], "2")  # only season 2
+
+    def test_a_single_video_is_not_remembered(self):
+        self.lists["https://a/one"] = {"title": "One", "webpage_url": "https://a/one?full"}
+        self.answers("https://a/one")
+        source = my_links.ask(self.show, self.show.episodes[0])
+        self.assertEqual(source.url, "https://a/one?full")
+        self.assertEqual(watch.resolve(source)[1]["title"], "One")  # opened once
+        self.assertEqual(watch.resolve(source), ("", {}))  # later it is opened again, because addresses expire
+        self.assertFalse(os.path.exists(my_links.FILE))
+
+    def test_the_list_of_sources_offers_it_apart(self):
+        self.patch(watch, "get_country", lambda: "MA")
+        self.patch(watch, "find_sources", lambda *args: [])
+        self.answers("")  # nothing was found: Enter goes back
+        self.assertIsNone(watch.pick_source(self.show, self.show.episodes[0], [], download=False))
+        self.assertIn("Nothing was found that plays here", self.out.getvalue())
+        self.answers("l", "", "l", "https://a/list")  # changed their mind once
+        self.assertEqual(watch.pick_source(self.show, self.show.episodes[0], [], download=False).url, "https://v/Show E1")
+        self.answers("")
+        self.assertTrue(watch.pick_source(self.show, self.show.episodes[1], [], download=False).label.startswith("Your list — "))
+
+    def test_from_the_main_menu(self):
+        seen = []
+        self.patch(watch, "watch", lambda title, episode, tools, source: seen.append((title.name, episode and episode.number, source.url)))
+        self.patch(watch_link, "identify", lambda name: self.show)
+        self.patch(watch_link.movies, "tools", lambda title: [])
+        self.patch(sys, "argv", ["watch_link.py", "https://a/list"])
+        self.answers("y", "1", "3")  # a series, season 1, episode 3
+        watch_link.main()
+        self.lists["https://a/one"] = {"title": "Show S01E02"}
+        self.patch(sys, "argv", ["watch_link.py", "https://a/one"])
+        self.answers("y")
+        watch_link.main()
+        self.answers("n")  # not a film: only the subtitles of the video itself
+        watch_link.main()
+        self.assertEqual(seen, [("Show", 3, "https://v/Show E3"), ("Show", 2, "https://a/one"), ("Show S01E02", None, "https://a/one")])
+
+
 class PaidServices(Quiet):
     def test_crunchyroll_is_not_called_free(self):
         offers = [{"monetizationType": kind, "standardWebURL": f"https://{name}.com", "package": {"clearName": name}}
                   for kind, name in (("ADS", "Crunchyroll"), ("ADS", "Tubi"))]
         node = {"content": {"externalIds": {"imdbId": "tt1"}}, "offers": offers}
         self.patch(sources, "fetch_json", lambda *args: {"data": {"popularTitles": {"edges": [{"node": node}]}}})
-        labels = [s.label for s in sources.on_official_services(Title("Show", "series", imdb_id="tt1"), "MA")]
+        labels = [s.label for s in sources.on_official_services(sources.on_justwatch(Title("Show", "series", imdb_id="tt1"), "MA"))]
         self.assertTrue(labels[0].startswith("Tubi — official, free with ads"), labels)
         self.assertTrue(labels[1].startswith("Crunchyroll — official, subscription"), labels)
 
@@ -964,7 +1155,7 @@ class Menu(Quiet):
         self.patch(history, "FILE", os.path.join(self.dir, "none.json"))
         lines = main.menu_text().split("\n")
         self.assertEqual({len(line) for line in lines[:4]}, {len(lines[0])})
-        options = [line for line in lines if line[3:4].isdigit()]
+        options = [line for line in lines if line[3:4] in main.TOOLS]
         self.assertEqual(len(options), len(main.TOOLS))
         self.assertEqual(len({line.index(about) for line, (_, about, _) in zip(options, main.TOOLS.values())}), 1)
 

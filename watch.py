@@ -7,6 +7,7 @@ import webbrowser
 
 import following
 import history
+import my_links
 import parts
 import position
 import skip_songs
@@ -19,23 +20,33 @@ from player_shim import subtitle_args
 from players import (copy_subtitle, ensure_command, ensure_player, list_videos, new_session, new_videos,
                      picture_options, player_env, position_file, safe_filename)
 from sources import Source, archive_file, captions_of, file_name, find_sources, get_country
-from ui import ask_folder, ask_yes_no, prompt, prompt_choice, section
+from ui import ask_folder, ask_yes_no, prompt_choice, section
 
 
 def pick_source(title: Title, episode: Episode | None, tools: list[Source], download: bool) -> Source | None:
     country = "" if download else get_country()
     name = file_name(title, episode)
     print(f"  Looking for {name} everywhere…")
-    sources = find_sources(title, episode, country, download)
+    sources = my_links.find(title, episode) + find_sources(title, episode, country, download)
     paid = [s for s in sources if s.kind == "browser" and "free" not in s.label]  # last, so that Enter never picks one
     sources = [s for s in sources if s not in paid] + tools
-    sources += [Source("Paste a link (a page or a video address)", "link"), *paid]
-    section(f"Where to {'download' if download else 'watch'} {name}")
-    for i, s in enumerate(sources, 1):
-        print(f"  {i}) {s.label}")
-    print()
-    choice = prompt_choice("Number (q = back)", [*map(str, range(1, len(sources) + 1)), "q"], "1")
-    return None if choice == "q" else sources[int(choice) - 1]
+    default = "1" if sources else "q"
+    sources += paid
+    while True:
+        section(f"Where to {'download' if download else 'watch'} {name}")
+        if not any(s.kind != "browser" for s in sources):
+            print("  Nothing was found that plays here.")
+        for i, s in enumerate(sources, 1):
+            print(f"  {i}) {s.label}")
+        print()
+        print("  l) I have my own link" + (" (this episode, or the list of the whole series)" if episode else ""))
+        choice = prompt_choice("Number (q = back)", [*map(str, range(1, len(sources) + 1)), "l", "q"], default)
+        if choice == "q":
+            return None
+        if choice != "l":
+            return sources[int(choice) - 1]
+        if own := my_links.ask(title, episode):
+            return own
 
 
 def resolve(source: Source) -> tuple[str, dict]:
@@ -46,21 +57,13 @@ def resolve(source: Source) -> tuple[str, dict]:
         infos = parts.load(source.url.split())
         target = parts.address(infos) if infos else ""
         return (target, {"parts": infos}) if target else ("", {})
-    if source.kind == "link":
-        url = prompt("Paste the link").strip()
-        url = video_download.normalize_url(url) if url else ""
-    elif not source.url.startswith("http"):  # an Internet Archive item
+    if not source.url.startswith("http"):  # an Internet Archive item
         url = archive_file(source.url)
         if not url:
             print("  That item has no playable video file. Pick another one.")
         return url or "", {}
-    else:
-        url = source.url
-    info = video_download.get_video_info(url) if url else None
-    if info and info.get("_type") == "playlist":
-        print("  That link is a list of videos. Paste the link of a single one.")
-        info = None
-    return (url, info) if info else ("", {})
+    info = my_links.just_opened.pop(source.url, None) or video_download.get_video_info(source.url)
+    return (source.url, info) if info else ("", {})
 
 
 def beside(video: str) -> list[str]:
@@ -77,14 +80,13 @@ def play(source: Source, subtitle_id: str, start: float = 0, anime: tuple[int, i
     target, info = resolve(source)
     if not target:
         return None
-    if source.kind == "link":
-        source.kind, source.url, source.label = "play", target, "your link"
     player = ensure_player(("mpv", "vlc") if source.kind == "file" else ("mpv",))
     if not player:
         return None
     files = beside(target) if source.kind == "file" else []
     files = files or get_arabic(subtitle_id, captions_of(info) if info else Captions())
     print(f"  {describe(files)}")
+    target = parts.single(info) or target
     name, path = player
     session = new_session()
     stopped = position_file(session, "")
@@ -93,7 +95,7 @@ def play(source: Source, subtitle_id: str, start: float = 0, anime: tuple[int, i
     if name == "mpv":
         # YouTube needs a JavaScript runtime to offer every quality
         cmd += [f"--ytdl-raw-options-append=js-runtimes={r}" for r in list(video_download.js_runtimes())[:1]]
-        if "parts" in info:  # its address is no title for a window
+        if target.startswith("edl://"):  # that is no title for a window
             cmd.append(f"--force-media-title={source.label.removeprefix('YouTube — ')}")
         print("  Keys: j = next subtitle, z / Shift+z = shift its timing, f = full screen, q = quit.", flush=True)
     else:

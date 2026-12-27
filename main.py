@@ -22,6 +22,7 @@ TITLE = ("Media & PDF Toolkit", "Movies • Anime • Downloads • PDF tools")
 TOOLS = {
     "1": ("Watch movies / series", "Search by name, stream or download", "movies.py"),
     "2": ("Watch anime", "Search by name, stream or download", "anime.py"),
+    "w": ("Watch a link", "A video or a whole playlist, in Arabic", "watch_link.py"),
     "3": ("Download videos", "YouTube, etc. (one, a playlist or a list)", "video_download.py"),
     "4": ("Convert PDF to text", "Normal and scanned PDFs", "pdf_to_text.py"),
     "5": ("Convert PDF to dark", "Click the look you want", "pdf_dark_mode.py"),

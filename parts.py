@@ -1,4 +1,7 @@
-"""An episode or a movie that a channel uploaded in several parts, played and saved as one video."""
+"""
+An episode or a movie that a channel uploaded in several parts, played and saved as one video.
+A normal YouTube video is played the same way, as one with a single part.
+"""
 
 import os
 import re
@@ -9,6 +12,8 @@ import urllib.request
 
 import video_download
 from arabic_subs import Captions, joined_subtitle, parallel
+
+TALLEST = 1440  # a larger picture only makes a laptop stutter
 
 
 def _works(url: str) -> bool:
@@ -45,6 +50,13 @@ def _giver(stream: dict) -> str:
     return "".join(re.findall(r"[?&]c=(\w+)", stream["url"])[:1])
 
 
+def _picture(info: dict, best: dict) -> dict:
+    """The best one that is a plain file and not too large. yt-dlp lists the best last."""
+    fits = lambda f: f.get("protocol", "https") == "https" and 0 <= (f.get("height") or 0) <= TALLEST
+    others = [f for f in info.get("formats") or [] if f.get("acodec") == "none" and f.get("height") and fits(f)]
+    return best if fits(best) or not others else others[-1]
+
+
 def _sound(info: dict, picture: dict, other: dict) -> dict:
     """
     The sound for a part: never a dubbed one if there is an original, the same format in every part, and
@@ -60,7 +72,8 @@ def _streams(infos: list[dict]) -> list[list[dict]]:
     """The streams to play of every part: picture and sound apart, or together if a part has nothing else."""
     apart = [info.get("requested_formats") or [] for info in infos]
     if all(len(streams) == 2 for streams in apart):
-        return [[picture, _sound(info, picture, sound)] for info, (picture, sound) in zip(infos, apart)]
+        pictures = [_picture(info, best) for info, (best, _) in zip(infos, apart)]
+        return [[picture, _sound(info, picture, sound)] for info, picture, (_, sound) in zip(infos, pictures, apart)]
     together = [[f for f in info.get("formats") or [] if "none" not in (f.get("vcodec"), f.get("acodec"))][-1:]
                 for info in infos]
     return together if all(together) else []
@@ -73,6 +86,22 @@ def _length(info: dict, stream: dict) -> float:
 
 def lengths(infos: list[dict]) -> list[float]:
     return [_length(info, streams[0]) for info, streams in zip(infos, _streams(infos))]
+
+
+def single(info: dict) -> str:
+    """
+    The address of a normal YouTube video, or nothing if mpv should open its page itself. That is slower, and YouTube
+    often refuses the sound that is chosen then.
+    """
+    if info.get("extractor_key") != "Youtube" or len(info.get("requested_formats") or []) != 2:
+        return ""
+    if not ready([info]):
+        info = video_download.get_video_info(info["webpage_url"], quiet=True) or {}
+        if len(info.get("requested_formats") or []) != 2 or not ready([info]):
+            return ""
+    if any(stream.get("protocol") != "https" for stream in _streams([info])[0]):
+        return ""
+    return address([info])
 
 
 def address(infos: list[dict]) -> str:
