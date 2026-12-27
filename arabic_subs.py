@@ -58,6 +58,7 @@ class Title:
     other_names: list[str] = field(default_factory=list)
     rivals: list[str] = field(default_factory=list)  # longer names of other titles, such as sequels
     anilist: dict | None = None  # set for anime
+    upcoming: dict | None = None  # the next episode that hasn't aired: {"number": 5, "time": seconds}
     episodes: list[Episode] = field(default_factory=list)
 
     @property
@@ -67,6 +68,11 @@ class Title:
     @property
     def movie_subtitle_id(self) -> str:
         return f"movie/{self.imdb_id}" if self.imdb_id else ""
+
+    @property
+    def not_out_yet(self) -> bool:
+        """After loading the episodes: is this a series that hasn't begun?"""
+        return not self.episodes and bool(self.upcoming or (self.anilist or {}).get("status") == "NOT_YET_RELEASED")
 
 
 # ─── HTTP ────────────────────────────────────────────────────────────────────
@@ -119,6 +125,14 @@ def _aired(date: str | None) -> bool:
     return date[:10] <= datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
+def _seconds(date: str) -> float:
+    """The moment of a date like 2023-05-14T01:00:00.000Z. 0 = it can't be read."""
+    try:
+        return datetime.fromisoformat(date[:10]).replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return 0.0
+
+
 # ─── Subtitle index ──────────────────────────────────────────────────────────
 
 def _state_file() -> str:
@@ -157,10 +171,13 @@ def minutes_blocked() -> int:
     return max(0, math.ceil((_load_state()["limited_until"] - time.time()) / 60))
 
 
-def subtitle_links(subtitle_id: str) -> dict[str, list[str]] | None:
-    """Links to the Arabic and English subtitles for one id. None = couldn't ask."""
+def subtitle_links(subtitle_id: str, ask_again: float = KEEP_NONE, fresh: bool = False) -> dict[str, list[str]] | None:
+    """
+    Links to the Arabic and English subtitles for one id. None = couldn't ask.
+    If there were no Arabic ones, the answer is used for `ask_again` seconds. `fresh` = ask in any case.
+    """
     known = _load_state()["links"]
-    if subtitle_id not in known:
+    if fresh or subtitle_id not in known or not known[subtitle_id][1]["ara"] and time.time() - known[subtitle_id][0] > ask_again:
         data = None if minutes_blocked() else fetch_json(f"{SUBTITLES}/{subtitle_id}.json")
         if data is not None:
             links = {"ara": [], "eng": []}
@@ -332,6 +349,7 @@ def load_details(title: Title) -> bool:
     data = fetch_json(f"{CINEMETA}/meta/{title.kind}/{title.imdb_id}.json")
     meta = (data or {}).get("meta") or {}
     title.runtime = parse_runtime(str(meta.get("runtime") or ""))
+    title.upcoming = None
     videos = meta.get("videos") or [] if title.kind == "series" else []
     title.episodes = sorted(
         (
@@ -342,12 +360,17 @@ def load_details(title: Title) -> bool:
         ),
         key=lambda e: (e.season, e.number),
     )
+    future = [v for v in videos if v.get("season") and v.get("episode") and not _aired(v.get("released"))]
+    if future:
+        first = min(future, key=lambda v: v["released"])
+        title.upcoming = {"number": first["episode"], "time": _seconds(first["released"])}
     return title.kind == "movie" or bool(title.episodes)
 
 
 # ─── Anime ───────────────────────────────────────────────────────────────────
 
-ANIME_FIELDS = "id format episodes duration seasonYear nextAiringEpisode { episode } title { romaji english }"
+ANIME_FIELDS = ("id idMal format status episodes duration seasonYear nextAiringEpisode { episode airingAt } "
+                "title { romaji english }")
 ANIME_QUERY = """
 query($search: String!) {
   Page(page: 1, perPage: 15) {
@@ -398,7 +421,10 @@ def load_anime_details(title: Title) -> bool:
     airing = upcoming.get("episode")
     title.upcoming = {"number": airing, "time": upcoming.get("airingAt") or 0} if airing else None
     title.episodes = []
-    for n in range(1, count + 1) if count else sorted(listed):
+    if title.anilist.get("status") == "NOT_YET_RELEASED":
+        return False
+    count = airing - 1 if airing else title.anilist.get("episodes")
+    for n in range(1, count + 1) if airing or count else sorted(listed):
         info = listed.get(n) or {}
         if not _aired(info.get("airDate")):
             continue

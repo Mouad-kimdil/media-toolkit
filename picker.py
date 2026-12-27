@@ -3,6 +3,8 @@
 import urllib.parse
 import webbrowser
 
+import following
+import skip_songs
 from arabic_subs import Episode, Title, simplify
 from ui import prompt, prompt_choice, section
 
@@ -87,15 +89,26 @@ def pick_episodes(episodes: list[Episode], allow_range: bool, watched: set[str] 
         print("  That's not one of the listed episodes.")
 
 
-def pick_action() -> str:
-    """Return 'watch', 'download', 'subtitles' or 'browser'."""
-    section("What do you want to do?")
-    print("  1) Watch now")
-    print("  2) Download, with the Arabic subtitles")
-    print("  3) Save only the Arabic subtitles (for a video you already have)")
-    print("  4) Search for it in the browser")
-    choice = prompt_choice("Choose 1–4", ["1", "2", "3", "4"], "1")
-    return {"1": "watch", "2": "download", "3": "subtitles", "4": "browser"}[choice]
+def pick_action(title: Title) -> str:
+    """Return 'watch', 'download', 'subtitles' or 'browser'. The list and the songs are settled here."""
+    while True:
+        followed = following.is_followed(title)
+        options = ["Watch now", "Download, with the Arabic subtitles",
+                   "Save only the Arabic subtitles (for a video you already have)", "Search for it in the browser"]
+        if title.kind == "series":
+            options.append("Remove it from my list" if followed else "Put it on my list, to hear about new episodes")
+        if title.kind == "series" and title.anilist:
+            options.append(f"Skip the opening and ending songs: {skip_songs.HOW[skip_songs.how()]} (6 = change)")
+        section("What do you want to do?")
+        for i, option in enumerate(options, 1):
+            print(f"  {i}) {option}")
+        choice = prompt_choice(f"Choose 1–{len(options)}", [str(i) for i in range(1, len(options) + 1)], "1")
+        if choice == "5":
+            (following.unfollow if followed else following.follow)(title)
+        elif choice == "6":
+            skip_songs.change()
+        else:
+            return {"1": "watch", "2": "download", "3": "subtitles", "4": "browser"}[choice]
 
 
 def open_search(text: str) -> None:

@@ -36,10 +36,13 @@ def clear() -> None:
     _save([])
 
 
-def _same(entry: dict, title) -> bool:
+def same(entry: dict, title) -> bool:
+    """Is a saved entry about this title?"""
     other = entry["title"]
-    if title.anilist and other.get("anilist"):
-        return title.anilist["id"] == other["anilist"]["id"]
+    if title.anilist or other.get("anilist"):
+        return (title.anilist or {}).get("id") == (other.get("anilist") or {}).get("id")
+    if title.imdb_id:
+        return title.imdb_id == other["imdb_id"]
     return (title.name, title.kind, title.year) == (other["name"], other["kind"], other["year"])
 
 
@@ -49,7 +52,7 @@ def _key(episode) -> str:
 
 def watched(title) -> set[str]:
     """Finished episodes of a title, as "season:number"."""
-    return next((set(e["watched"]) for e in entries() if _same(e, title)), set())
+    return next((set(e["watched"]) for e in entries() if same(e, title)), set())
 
 
 def record(title, episode, name: str, source, position: float = 0, duration: float = 0, finished: bool = False) -> bool:
@@ -68,7 +71,7 @@ def record(title, episode, name: str, source, position: float = 0, duration: flo
         "name": name, "position": 0 if finished else position, "finished": finished, "watched": sorted(done),
         "source": {"label": source.label, "kind": source.kind, "url": source.url}, "time": time.time(),
     }
-    _save([entry, *(e for e in saved if not _same(e, title))])
+    _save([entry, *(e for e in saved if not same(e, title))])
     return finished
 
 

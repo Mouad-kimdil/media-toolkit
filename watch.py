@@ -5,10 +5,11 @@ import re
 import subprocess
 import webbrowser
 
+import following
 import history
 import position
-import subtitle_look
 import skip_songs
+import subtitle_look
 import video_download
 from arabic_subs import (Captions, Episode, Title, describe, get_arabic, load_anime_details, load_details,
                          refresh_anime)
@@ -103,6 +104,14 @@ def remember_played(title: Title, source: Source, played: list[tuple]) -> None:
             history.record(title, episode, file_name(title, episode), source, seconds, duration)
 
 
+def offer_to_follow(title: Title) -> None:
+    """More episodes are coming: offer to tell about them."""
+    if (title.upcoming or title.not_out_yet) and not following.is_followed(title):
+        if ask_yes_no("Put it on your list, so that the menu tells you when a new episode is out?", "y"):
+            following.follow(title)
+            print("  Done.")
+
+
 def watch(title: Title, episode: Episode | None, tools: list[Source], source: Source | None = None,
           start: float = 0) -> None:
     """Watch, and offer the next episode at the end. `source` and `start` continue something."""
@@ -141,6 +150,7 @@ def watch(title: Title, episode: Episode | None, tools: list[Source], source: So
         index = title.episodes.index(episode) + 1
         if index == len(title.episodes):
             print("  That was the last episode.")
+            offer_to_follow(title)
             return
         following = title.episodes[index]
         if not ask_yes_no(f"Continue with {file_name(title, following)}?", "y"):
@@ -228,9 +238,13 @@ def run(what: str, search, load, make_tools) -> None:
     if not title:
         return
     if not load(title):
-        print("  The episode list couldn't be loaded. Try again later.")
+        if title.not_out_yet:
+            print("  No episode is out yet.")
+            offer_to_follow(title)
+        else:
+            print("  The episode list couldn't be loaded. Try again later.")
         return
-    action = pick_action()
+    action = pick_action(title)
     if action == "browser":
         open_search(f"{title.name} {title.year} arabic subtitles")
         return
