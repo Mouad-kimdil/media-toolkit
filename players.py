@@ -108,7 +108,8 @@ def new_session() -> str:
 
 
 def player_env(session: str, player: tuple[str, str] | None, chosen_id: str = "",
-               by_episode: dict[str, str] | None = None, chosen_key: str = "", start: float = 0) -> dict[str, str]:
+               by_episode: dict[str, str] | None = None, chosen_key: str = "", start: float = 0,
+               anime: int = 0) -> dict[str, str]:
     """
     Environment that makes ani-cli / mov-cli start `player` through player_shim.py.
 
@@ -116,7 +117,7 @@ def player_env(session: str, player: tuple[str, str] | None, chosen_id: str = ""
     that name goes first on PATH. It adds the subtitles, then becomes the real player.
     `chosen_id` is the subtitle id to load; `by_episode` maps "5" (ani-cli) or "1:5"
     (mov-cli, season:episode) to ids so that next/previous load the right file.
-    `start` is where the chosen episode continues, in seconds.
+    `start` is where the chosen episode continues, in seconds. `anime` is for skip_songs.
     """
     env = os.environ.copy()
     # Also expose tools installed in our venv, such as yt-dlp.
@@ -126,7 +127,7 @@ def player_env(session: str, player: tuple[str, str] | None, chosen_id: str = ""
         config = os.path.join(session, "player.json")
         with open(config, "w", encoding="utf-8") as f:
             json.dump({"player": name, "path": real_path, "chosen": chosen_id, "chosen_key": chosen_key,
-                       "by_episode": by_episode or {}, "start": start, "session": session}, f)
+                       "by_episode": by_episode or {}, "start": start, "session": session, "anime": anime}, f)
         bin_dir = os.path.join(session, "bin")
         os.makedirs(bin_dir, exist_ok=True)
         shim = os.path.join(bin_dir, name)

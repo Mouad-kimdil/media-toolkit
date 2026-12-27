@@ -8,6 +8,7 @@ import webbrowser
 import history
 import position
 import subtitle_look
+import skip_songs
 import video_download
 from arabic_subs import (Captions, Episode, Title, describe, get_arabic, load_anime_details, load_details,
                          refresh_anime)
@@ -62,9 +63,9 @@ def beside(video: str) -> list[str]:
     return [path for ending in (".srt", ".ass", ".vtt") if os.path.isfile(path := f"{base}.ar{ending}")]
 
 
-def play(source: Source, subtitle_id: str, start: float = 0) -> tuple[float, float] | None:
+def play(source: Source, subtitle_id: str, start: float = 0, anime: tuple[int, int] = (0, 0)) -> tuple[float, float] | None:
     """
-    Play in our own player with Arabic subtitles, from `start` seconds.
+    Play in our own player with Arabic subtitles, from `start` seconds. `anime` is its number and episode for skip_songs.
     Returns (stopped at, duration), or None if nothing was played.
     """
     target, info = resolve(source)
@@ -82,7 +83,7 @@ def play(source: Source, subtitle_id: str, start: float = 0) -> tuple[float, flo
     session = new_session()
     stopped = position_file(session, "")
     cmd = [path, *picture_options(name), *subtitle_args(name, files), *subtitle_look.arguments(name, path),
-           *position.tracking(name, stopped, start), target]
+           *position.tracking(name, stopped, start), *skip_songs.arguments(name, *anime), target]
     if name == "mpv":
         # YouTube needs a JavaScript runtime to offer every quality
         cmd += [f"--ytdl-raw-options-append=js-runtimes={r}" for r in list(video_download.js_runtimes())[:1]]
@@ -123,7 +124,8 @@ def watch(title: Title, episode: Episode | None, tools: list[Source], source: So
             print("  Opened in your browser. Choose Arabic in the service's own subtitle menu if it has it.")
             history.record(title, episode, name, source)
         else:
-            stopped = play(source, episode.subtitle_id if episode else title.movie_subtitle_id, start)
+            stopped = play(source, episode.subtitle_id if episode else title.movie_subtitle_id, start,
+                           (skip_songs.anime_id(title), episode.number if episode else 1))
             if stopped == (0, 0):
                 print("  The video didn't start. Try another source, or q to go back.")
             if not stopped or stopped == (0, 0):

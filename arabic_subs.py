@@ -394,8 +394,9 @@ def load_anime_details(title: Title) -> bool:
     if title.kind == "movie":
         return True
     listed = {int(k): e for k, e in (mapping.get("episodes") or {}).items() if k.isdigit()}
-    airing = (title.anilist.get("nextAiringEpisode") or {}).get("episode")
-    count = airing - 1 if airing else title.anilist.get("episodes")
+    upcoming = title.anilist.get("nextAiringEpisode") or {}
+    airing = upcoming.get("episode")
+    title.upcoming = {"number": airing, "time": upcoming.get("airingAt") or 0} if airing else None
     title.episodes = []
     for n in range(1, count + 1) if count else sorted(listed):
         info = listed.get(n) or {}

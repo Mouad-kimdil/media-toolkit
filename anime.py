@@ -10,6 +10,7 @@ import urllib.request
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
+import skip_songs
 import watch
 from arabic_subs import Episode, Title, describe, get_arabic, load_anime_details, search_anime
 from players import ensure_command, ensure_player, new_session, played, player_env
@@ -124,7 +125,8 @@ def run_ani_cli(title: Title, picked: list[Episode], folder: str | None, start: 
     cmd = ["bash", ani_cli, "-q", pick_quality(), *(["-d"] if folder else [])]
     first = picked[0].subtitle_id
     session = new_session()
-    env = player_env(session, player, first, {str(e.number): e.subtitle_id for e in episodes}, str(picked[0].number), start)
+    env = player_env(session, player, first, {str(e.number): e.subtitle_id for e in episodes}, str(picked[0].number), start,
+                     skip_songs.anime_id(title))
     if player:
         env["ANI_CLI_PLAYER"] = player[0]
         print(f"  {describe(get_arabic(first))}")
