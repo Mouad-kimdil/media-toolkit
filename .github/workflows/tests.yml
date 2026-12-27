@@ -1,14 +1,12 @@
 name: Tests
 
-on: [push, pull_request]
+on: push  # pull requests show the results of their branch
 
 permissions:
   contents: read
 
 jobs:
   tests:
-    # Branches of this repository are tested when they are pushed, so pull requests only count from other copies.
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
     name: ${{ matrix.computer }}, Python ${{ matrix.python }}
     strategy:
       fail-fast: false
