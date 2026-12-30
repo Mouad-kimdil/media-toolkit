@@ -377,7 +377,7 @@ def convert(doc: pymupdf.Document, out: str, languages: tuple[str, ...] | None =
     drop_running_titles(pages, body)
     parts = join_pages([part for page in pages if not is_contents_page(page) for part in page_parts(page, body)])
     if not any(part.text for part in parts):
-        raise NothingToDo("No text was found, so nothing was saved.")
+        raise NothingToDo(f"No text was found, so nothing was saved{scans.not_read(len(scanned) - len(read))}.")
     outline = doc.get_toc()
     if outline:
         mark_outline(parts, outline)
@@ -397,7 +397,7 @@ def convert(doc: pymupdf.Document, out: str, languages: tuple[str, ...] | None =
     words = sum(len(part.text.split()) for part in parts if part.kind != "img")
     figures = sum(part.kind == "img" for part in parts)
     return (f"{megabytes(out)}, {len(chapters)} chapter{'s' * (len(chapters) != 1)}, {words:,} words"
-            + (f", {figures} picture{'s' * (figures != 1)}" if figures else ""))
+            + (f", {figures} picture{'s' * (figures != 1)}" if figures else "") + scans.not_read(len(scanned) - len(read)))
 
 
 def setup(first: pymupdf.Document, many: bool) -> pdf_files.Convert:

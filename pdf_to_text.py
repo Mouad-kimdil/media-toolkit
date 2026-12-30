@@ -94,9 +94,11 @@ def find_scans(doc: pymupdf.Document) -> list[int]:
     return [number for number, page in enumerate(doc) if is_scan(page, page_text(page))]
 
 
-def read_document(doc: pymupdf.Document, languages: tuple[str, ...] | None = None) -> tuple[str, list[tuple[int, pymupdf.Rect]]]:
+def read_document(doc: pymupdf.Document, languages: tuple[str, ...] | None = None
+                  ) -> tuple[str, list[tuple[int, pymupdf.Rect]], int]:
     """
-    All the text, and the pictures (page number and place). MARK shows where they belong in the text.
+    All the text, the pictures (page number and place), and how many scanned pages were not read.
+    MARK shows where the pictures belong in the text.
     `languages` are those of scanned pages; None = ask when there are any.
     """
     several = languages is not None
@@ -124,7 +126,7 @@ def read_document(doc: pymupdf.Document, languages: tuple[str, ...] | None = Non
         if languages and scans.prepare(languages):
             read = scans.read_pages(doc, scanned, languages, keep=not several)
     if not any(t.strip() for t in texts) and not any(t.strip() for t in read.values()):
-        return "", []
+        return "", [], len(scanned)
     pictures = []
     for number, page in enumerate(doc):
         whole = page.rect.get_area() * 0.8
@@ -140,7 +142,7 @@ def read_document(doc: pymupdf.Document, languages: tuple[str, ...] | None = Non
         pictures += [(number, place) for place in here.values()]
         texts[number] = text_with_marks(blocks[number], here | links_alone[number])
     text = join_split_words("\n\n".join(t for t in texts if t.strip()))
-    return addresses.write(text), pictures
+    return addresses.write(text), pictures, len(scanned) - len(read)
 
 
 # ─── Pictures ────────────────────────────────────────────────────────────────
@@ -167,9 +169,9 @@ def about_pictures(pictures: list[tuple[int, pymupdf.Rect]]) -> str:
 # ─── Main flow ───────────────────────────────────────────────────────────────
 
 def convert(doc: pymupdf.Document, out: str, languages: tuple[str, ...] | None = None) -> str:
-    text, pictures = read_document(doc, languages)
+    text, pictures, unread = read_document(doc, languages)
     if not text.strip():
-        raise NothingToDo("No text was found, so nothing was saved.")
+        raise NothingToDo(f"No text was found, so nothing was saved{scans.not_read(unread)}.")
     about = f"{len(MARK.sub('', text).split()):,} words"
     if pictures:
         folder = os.path.splitext(out)[0] + "_pictures"
@@ -179,7 +181,7 @@ def convert(doc: pymupdf.Document, out: str, languages: tuple[str, ...] | None =
         about += f"; {about_pictures(pictures)}"
     with open(out, "w", encoding="utf-8", errors="replace") as f:
         f.write(text + "\n")
-    return about
+    return about + scans.not_read(unread)
 
 
 def setup(first: pymupdf.Document, many: bool) -> pdf_files.Convert:

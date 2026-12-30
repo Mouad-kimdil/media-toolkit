@@ -5,6 +5,7 @@
 #
 # Usage: ./run.sh              start the toolkit (installs only what is missing)
 #        ./run.sh book.pdf     go straight to a file, a folder or a link
+#        ./run.sh text book.pdf   convert without questions, for scripts (also dark, searchable, epub)
 #        ./run.sh --update     get the newest toolkit, yt-dlp, mov-cli and ani-cli
 #        ./run.sh --check      find out what is broken, and fix it
 #        ./run.sh --install    add the command "toolkit", which does all this from any folder
@@ -110,6 +111,7 @@ case "${1:-}" in
     --install) install_command; exit ;;
     --uninstall) uninstall_command; exit ;;
     -*) echo "  Usage: ./run.sh [file, folder or link]"
+        echo "         ./run.sh text | dark | searchable | epub  PDF or folder  (no questions; --help shows more)"
         echo "         ./run.sh --update | --check | --install | --uninstall"
         exit 1 ;;
 esac
@@ -188,6 +190,12 @@ if [ -n "$UPDATE" ] && command -v ani-cli &> /dev/null; then
         echo "  That didn't work. If it came from a package manager, update it there."
     fi
 fi
+
+case "${1:-}" in
+    text | dark | searchable | epub)  # for scripts: these need nothing of what follows, so ask nothing
+        "$VENV_PYTHON" "$SCRIPT_DIR/main.py" "$@"
+        exit ;;
+esac
 
 # ─── 4. FFmpeg (for video/audio downloads and some streaming) ───────────────
 install_ffmpeg() {

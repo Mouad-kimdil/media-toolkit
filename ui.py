@@ -2,6 +2,29 @@
 
 import os
 import re
+import sys
+
+
+class PipedAnswers:
+    """
+    Answers sent by a script instead of typed. This takes one line at a time and leaves the others
+    for the tool that the menu starts. Python's own stdin takes them all at once.
+    """
+    def readline(self, size: int = -1) -> str:
+        line = b""
+        while not line.endswith(b"\n") and (letter := os.read(0, 1)):
+            line += letter
+        return line.decode("utf-8", "replace")
+
+    def isatty(self) -> bool:
+        return False
+
+    def fileno(self) -> int:
+        return 0
+
+
+if not sys.stdin.isatty():
+    sys.stdin = PipedAnswers()
 
 
 def section(title: str) -> None:
@@ -45,6 +68,15 @@ def typed_path(answer: str) -> str:
     start = os.environ.get("TOOLKIT_FROM", "")
     full = os.path.join(start, path)
     return os.path.normpath(full if os.path.exists(full) else os.path.join(start, re.sub(r"\\(.)", r"\1", path)))
+
+
+def files_in(folder: str) -> list[str]:
+    """All the files of a folder, then those of the folders in it, without the hidden ones."""
+    found = []
+    for parent, folders, files in os.walk(folder):
+        folders[:] = sorted(f for f in folders if not f.startswith("."))
+        found += [os.path.join(parent, f) for f in sorted(files) if not f.startswith(".")]
+    return found
 
 
 def prompt_choice(text: str, choices: list[str], default: str = "") -> str:

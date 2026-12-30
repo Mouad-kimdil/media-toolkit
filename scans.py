@@ -52,6 +52,11 @@ def ask_language_for(count: int, total: int) -> tuple[str, ...]:
     return ask_language(default="s" if count < total / 2 else "")  # mostly text, so these are probably illustrations
 
 
+def not_read(count: int) -> str:
+    """What to say about scanned pages that were left out."""
+    return f"; {count} page{'s' * (count > 1)} with only a picture not read" if count else ""
+
+
 def prepare(languages: tuple[str, ...]) -> bool:
     """Make sure Tesseract and the data of these languages are here."""
     if not ensure_command("tesseract", "tesseract", "It reads the text in scanned pages."):

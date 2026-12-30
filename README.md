@@ -63,6 +63,7 @@ Now `toolkit` works in any terminal, and it can go straight to something:
 | `toolkit film.mkv` | Arabic subtitles for that video, then play it |
 | `toolkit "https://…"` | Download that video (keep the quotes; several links work too) |
 | `toolkit c` or `toolkit 2` | Go straight to an option of the menu |
+| `toolkit text book.pdf` | Convert without any questions, [for scripts](#for-scripts-and-other-programs) |
 | `toolkit --check` | Find out what is broken, and fix it |
 | `toolkit --update` | Get the newest version of the toolkit and of the programs it uses |
 
@@ -192,6 +193,8 @@ To be asked every time, or to never skip, choose **6) Skip the opening and endin
 
 Options 4 to 7 accept a **PDF** or a **folder of PDFs** (type it, or drag it into the terminal). For a folder you answer the questions once. Files that were already converted are skipped, so you can stop with Ctrl+C and go on later, and one damaged file doesn't stop the others.
 
+If there are more PDFs **in its subfolders**, the toolkit asks whether to convert those too. Each result is saved next to its PDF. If you choose another folder, it gets the same subfolders, so files with the same name don't get mixed up.
+
 ### 4) Convert PDF to text
 
 1. Choose **4) Convert PDF to text**.
@@ -231,6 +234,27 @@ Choose **7) Convert PDF to EPUB** and enter the PDF. The new `.epub` opens in Ap
 - Arabic books open from right to left. Scanned books are read first, like in option 4 (their pictures are not kept).
 
 A PDF doesn't say what is a heading or a paragraph, so this is recognised by size and position. Books and articles work well; magazines and brochures come out less tidy.
+
+### For scripts and other programs
+
+You never need this yourself: the menu does all of it. But a script can't answer questions, so each PDF tool also works in one line:
+
+```bash
+toolkit text book.pdf
+toolkit text ~/Books --subfolders --to ~/Texts
+toolkit text scan.pdf --language arabic
+toolkit dark book.pdf --look black
+toolkit searchable scan.pdf --language arabic
+toolkit epub book.pdf
+```
+
+- `--to` is a folder, or a file name such as `notes.txt`. Without it, each result is saved next to its PDF.
+- Results that are already there are kept, unless you add `--replace`.
+- Scanned pages are only read if you give the `--language`: `arabic`, `english` or `french`. Otherwise the result says how many were not read.
+- The looks are `dark-gray`, `black`, `warm` and `night-blue`.
+- The exit code is 0 when it worked, 1 when something failed, 2 when the command is wrong, and 3 when there was nothing to convert.
+
+`toolkit text --help` shows the options. A script can also send its answers to the normal menu, one per line.
 
 ### 8) Subtitles for your video
 
@@ -286,6 +310,7 @@ Choose **0) Check-up**, or type `toolkit --check`, when something doesn't work. 
 | **right_to_left.py** | Puts Arabic text from a PDF in reading order. |
 | **scans.py** | Reads scanned pages with Tesseract. |
 | **searchable_pdf.py**, **text_layer.py**, **invisible.ttf** | Scanned PDF → searchable PDF. The empty font comes from Tesseract (Apache 2.0). |
+| **pdf_commands.py** | The PDF tools in one line and without questions, for scripts. |
 | **pdf_files.py** | Shared by the PDF tools: choose files and folders, save the results. |
 | **downloads.py** | One-time downloads (translator, scan languages). |
 | **pdf_dark_mode.py** | PDF → dark mode. |

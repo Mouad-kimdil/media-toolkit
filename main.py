@@ -16,7 +16,7 @@ if SCRIPT_DIR not in sys.path:
 import following
 import history
 from players import VIDEO_EXTENSIONS
-from ui import box, prompt, prompt_choice, typed_path
+from ui import box, files_in, prompt, prompt_choice, typed_path
 
 TITLE = ("Media & PDF Toolkit", "Movies • Anime • Downloads • PDF tools")
 TOOLS = {
@@ -34,15 +34,21 @@ TOOLS = {
 }
 PDF_TOOLS = ("4", "5", "6", "7")
 VIDEO_TOOLS = ("8",)
+COMMANDS = ("text", "dark", "searchable", "epub")  # the PDF tools without questions, for scripts
 
 
-def run_python_script(script_name: str, *args: str) -> None:
-    """Run a Python script in this directory."""
+def run_python_script(script_name: str, *args: str) -> int:
+    """Run a Python script in this directory. Returns its exit code."""
     script = os.path.join(SCRIPT_DIR, script_name)
     if not os.path.isfile(script):
         print(f"  Error: {script_name} not found.")
-        return
-    subprocess.run([sys.executable, script, *args], cwd=SCRIPT_DIR)
+        return 1
+    with subprocess.Popen([sys.executable, script, *args], cwd=SCRIPT_DIR) as tool:
+        while True:
+            try:
+                return tool.wait()
+            except KeyboardInterrupt:
+                pass  # the tool got the same Ctrl+C, and may still save what it has
 
 
 def menu_text() -> str:
@@ -95,10 +101,7 @@ def is_link(text: str) -> bool:
 
 def tools_for(path: str) -> tuple[str, ...]:
     """Keys of the tools that can do something with a file or folder."""
-    names = [path]
-    if os.path.isdir(path):
-        names = [name for _, _, files in os.walk(path) for name in files]
-    names = [name.lower() for name in names]
+    names = [name.lower() for name in (files_in(path) if os.path.isdir(path) else [path])]
     return (PDF_TOOLS * any(name.endswith(".pdf") for name in names)
             + VIDEO_TOOLS * any(name.endswith(VIDEO_EXTENSIONS) for name in names))
 
@@ -109,6 +112,8 @@ def open_directly(given: list[str]) -> None:
         run_python_script("video_download.py", *given)
         return
     path = typed_path(given[0])
+    if given[0] in COMMANDS and (len(given) > 1 or not os.path.exists(path)):
+        sys.exit(run_python_script("pdf_commands.py", *given))
     if len(given) > 1:
         print("  Please give one file or folder (or several links) at a time.")
     elif not os.path.exists(path):
@@ -138,4 +143,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\n  Bye.")

@@ -39,6 +39,7 @@ import my_links
 import my_list
 import numpy as np
 import parts
+import pdf_commands
 import pdf_dark_mode
 import pdf_files
 import pdf_to_epub
@@ -1244,7 +1245,7 @@ class PdfToText(Quiet):
             doc.new_page().insert_text((50, 50), "This page has enough words to be a normal page.")
             doc.saveIncr()
         self.patch(pdf_to_text.scans, "ask_language_for", lambda count, total: ())
-        self.assertIn("1 picture saved, on page 1)", self.run_with(path, ""))
+        self.assertIn("1 picture saved, on page 1; 1 page with only a picture not read)", self.run_with(path, ""))
         self.assertTrue(self.saved().startswith("[Picture: book_pictures/page 1.png]\n\nThis page"), self.saved())
         self.patch(pdf_to_text.scans, "ask_language_for", lambda count, total: ("eng",))
         self.patch(pdf_to_text.scans, "prepare", lambda languages: True)
@@ -1278,6 +1279,155 @@ class PdfToText(Quiet):
         for text, result in (("non-\nallocated", "non-allocated"), ("Self-\ncontained", "Self-contained"), ("non-\nsense", "nonsense"),
                              ("self-\nishness", "selfishness"), ("full-\nness", "fullness"), ("platform-\nspecific", "platformspecific")):
             self.assertEqual(join(text), result + "\n")
+
+
+class FolderOfPdfs(Quiet):
+    def setUp(self):
+        super().setUp()
+        self.source, self.target = os.path.join(self.dir, "books"), os.path.join(self.dir, "texts")
+
+    def add(self, *names, text="Some words"):
+        for name in names:
+            path = os.path.join(self.source, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with pymupdf.open() as doc:
+                doc.new_page().insert_text((50, 50), text)
+                doc.save(path)
+
+
+class PdfFolders(FolderOfPdfs):
+    def convert(self, *answers):
+        """What the tool makes of the folder, and what it asked."""
+        before = set(ui.files_in(self.dir))
+        self.patch(sys, "argv", ["tool", self.source])
+        asked = self.patch(builtins, "input", mock.Mock(side_effect=answers))
+        pdf_files.run("Text", "", ".txt", lambda first, many: pdf_to_text.convert)
+        self.assertEqual(asked.call_count, len(answers))
+        return sorted(os.path.relpath(f, self.dir) for f in set(ui.files_in(self.dir)) - before)
+
+    def test_subfolders_are_asked_about(self):
+        self.add("a.pdf", "b.pdf", "one/c.pdf", "one/two/d.pdf")
+        self.assertEqual(self.convert("n", ""), ["books/a.txt", "books/b.txt"])
+        self.assertIn("2 PDFs in this folder, 2 in its subfolders.", self.out.getvalue())
+        self.assertEqual(self.convert("", ""), ["books/one/c.txt", "books/one/two/d.txt"])
+        self.assertIn("Converted: 2, already there: 2", self.out.getvalue())
+
+    def test_no_question_without_subfolders(self):
+        self.add("a.pdf", "b.PDF")
+        self.assertEqual(self.convert(""), ["books/a.txt", "books/b.txt"])
+
+    def test_only_in_subfolders(self):
+        self.add("one/subject.pdf", "two/subject.pdf")
+        self.assertEqual(self.convert("n", ""), [])  # asks for another folder
+        self.assertEqual(self.convert("y", ""), ["books/one/subject.txt", "books/two/subject.txt"])
+
+    def test_another_folder_gets_the_same_subfolders(self):
+        self.add("a.pdf", "one/subject.pdf", "two/subject.pdf")
+        self.add("empty/scan.pdf", text="")
+        self.patch(pdf_to_text.scans, "ask_language", lambda: None)
+        self.assertEqual(self.convert("y", self.target), ["texts/a.txt", "texts/one/subject.txt", "texts/two/subject.txt"])
+        self.assertEqual(sorted(os.listdir(self.target)), ["a.txt", "one", "two"])  # no empty or unfinished folder
+
+    def test_hidden_files_and_own_results_are_left_out(self):
+        self.add("a.pdf", "b.pdf", ".c.pdf", ".hidden/d.pdf", "one/a_dark.pdf", "a_searchable (2).pdf")
+        self.assertEqual(self.convert(""), ["books/a.txt", "books/b.txt"])
+
+    def test_a_damaged_file_is_named_with_its_folder(self):
+        self.add("one/subject.pdf", "two/subject.pdf")
+        with open(os.path.join(self.source, "two", "subject.pdf"), "w") as f:
+            f.write("no PDF")
+        self.assertEqual(self.convert("y", ""), ["books/one/subject.txt"])
+        self.assertIn("Not converted: two/subject.pdf", self.out.getvalue())
+
+
+class PdfCommands(FolderOfPdfs):
+    def setUp(self):
+        super().setUp()
+        self.patch(sys, "stdin", sys.stdin)  # the command closes it
+        self.patch(builtins, "input", mock.Mock(side_effect=EOFError))
+
+    def run_command(self, *given):
+        """The exit code, and the files that are new."""
+        before = set(ui.files_in(self.dir))
+        self.patch(sys, "argv", ["pdf_commands.py", *given])
+        with contextlib.redirect_stderr(io.StringIO()) as self.progress:
+            try:
+                code = pdf_commands.main()
+            except SystemExit as e:
+                code = e.code
+            finally:
+                if getattr(sys.stdin, "name", "") == os.devnull:
+                    sys.stdin.close()
+        return code, sorted(os.path.relpath(f, self.dir) for f in set(ui.files_in(self.dir)) - before)
+
+    def test_one_file(self):
+        self.add("a.pdf")
+        pdf = os.path.join(self.source, "a.pdf")
+        for given, wanted in (
+            (["text", pdf], "books/a.txt"),
+            (["text", pdf, "--to", os.path.join(self.dir, "b.txt")], "b.txt"),
+            (["text", pdf, "--to", self.target], "texts/a.txt"),
+            (["dark", pdf, "--look", "Black"], "books/a_dark.pdf"),
+            (["epub", pdf, "--to", self.target], "texts/a.epub"),
+        ):
+            with self.subTest(given):
+                self.assertEqual(self.run_command(*given), (0, [wanted]))
+        self.assertNotIn("Page", self.out.getvalue())
+        self.assertIn("Page 1/1", self.progress.getvalue())
+
+    def test_a_folder(self):
+        self.add("a.pdf", "one/subject.pdf", "two/subject.pdf")
+        self.assertEqual(self.run_command("text", self.source), (0, ["books/a.txt"]))
+        self.assertIn("Left out: 2 in its subfolders", self.out.getvalue())
+        self.assertEqual(self.run_command("text", self.source, "--subfolders", "--to", self.target),
+                         (0, ["texts/a.txt", "texts/one/subject.txt", "texts/two/subject.txt"]))
+
+    def test_results_are_only_replaced_when_asked(self):
+        self.add("a.pdf")
+        pdf, result = os.path.join(self.source, "a.pdf"), os.path.join(self.source, "a.txt")
+        for path in (pdf, self.source):
+            for options, wanted in (([], "mine"), (["--replace"], "Some words\n")):
+                with open(result, "w") as f:
+                    f.write("mine")
+                self.assertEqual(self.run_command("text", path, *options)[0], 0)
+                with open(result) as f:
+                    self.assertEqual(f.read(), wanted)
+        with open(pdf, "rb") as f:
+            before = f.read()
+        self.assertEqual(self.run_command("dark", pdf, "--to", pdf, "--replace"), (1, []))
+        with open(pdf, "rb") as f:
+            self.assertEqual(f.read(), before)
+
+    def test_exit_codes(self):
+        self.add("good/a.pdf", "mixed/a.pdf", "mixed/broken.pdf", "empty/scan.pdf")
+        self.add("empty/scan.pdf", text="")
+        with open(os.path.join(self.source, "mixed", "broken.pdf"), "w") as f:
+            f.write("no PDF")
+        for name, wanted in (("good", 0), ("mixed", 1), ("mixed/broken.pdf", 1), ("missing.pdf", 1), ("empty", 3), ("", 3)):
+            with self.subTest(name):
+                self.assertEqual(self.run_command("text", os.path.join(self.source, name))[0], wanted)
+        for given in (["text"], ["dark", "a.pdf", "--look", "pink"], ["searchable", "a.pdf"]):
+            self.assertEqual(self.run_command(*given), (2, []))
+
+    def test_scanned_pages_need_a_language(self):
+        with pymupdf.open() as doc:
+            doc.new_page().insert_text((50, 50), "A page with real text on it")
+            page = doc.new_page()
+            page.insert_image(page.rect, pixmap=pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 60, 80), False))
+            os.mkdir(self.source)
+            doc.save(pdf := os.path.join(self.source, "a.pdf"))
+        prepare = self.patch(pdf_commands.scans, "prepare", mock.Mock(side_effect=lambda languages: print("50%") or True))
+        self.patch(pdf_commands.scans, "read_pages", lambda doc, numbers, *rest, **more: {n: "Words of the scan" for n in numbers})
+        self.assertEqual(self.run_command("text", pdf)[0], 0)
+        self.assertIn("; 1 page with only a picture not read)", self.out.getvalue())
+        prepare.assert_not_called()
+        self.assertEqual(self.run_command("text", pdf, "--language", "Arabic", "--replace")[0], 0)
+        prepare.assert_called_with(("ara", "eng"))
+        self.assertNotIn("50%", self.out.getvalue())
+        with open(os.path.join(self.source, "a.txt")) as f:
+            self.assertIn("Words of the scan", f.read())
+        prepare.side_effect = lambda languages: False
+        self.assertEqual(self.run_command("text", pdf, "--language", "arabic", "--replace")[0], 1)
 
 
 class LinkAddresses(Quiet):
@@ -1760,6 +1910,29 @@ class Menu(Quiet):
                 run = self.patch(main, "run_python_script", mock.Mock())
                 main.open_directly(given)
                 self.assertEqual(run.mock_calls, [mock.call(*wanted)] if wanted else [])
+
+
+    def test_commands_for_scripts(self):
+        self.patch(os, "environ", {**os.environ, "TOOLKIT_FROM": self.dir})
+        run = self.patch(main, "run_python_script", mock.Mock(return_value=3))
+        for given in (["text", "a.pdf"], ["epub", "books", "--subfolders"], ["dark"]):
+            with self.assertRaises(SystemExit) as stopped:
+                main.open_directly(given)
+            self.assertEqual(stopped.exception.code, 3)
+            run.assert_called_with("pdf_commands.py", *given)
+
+    def test_ctrl_c_is_left_to_the_tool(self):
+        tool = self.patch(main.subprocess, "Popen", mock.MagicMock()).return_value.__enter__.return_value
+        tool.wait.side_effect = [KeyboardInterrupt, 5]
+        self.assertEqual(main.run_python_script("main.py"), 5)
+
+    def test_answers_sent_in_advance_reach_the_tool(self):
+        tool = "import sys; sys.path.insert(0, sys.argv[1]); import ui; print(ui.prompt('B'), ui.prompt('C', 'nothing'))"
+        menu = ("import subprocess, sys; sys.path.insert(0, sys.argv[1]); import ui; print(ui.prompt('A'), flush=True); "
+                "subprocess.run([sys.executable, '-c', sys.argv[2], sys.argv[1]])")
+        done = subprocess.run([sys.executable, "-c", menu, os.path.dirname(main.__file__), tool],
+                              input="one\nكتاب.pdf\n".encode(), capture_output=True, env={**os.environ, "PYTHONUTF8": "1"})
+        self.assertEqual(done.stdout.decode().split("\n")[:2], ["  A: one", "  B:   C [nothing]: كتاب.pdf nothing"])
 
 
 class Paths(Quiet):

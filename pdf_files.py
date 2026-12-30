@@ -12,7 +12,7 @@ except ImportError:
     print("  PyMuPDF is required. Run ./run.sh to install it.")
     sys.exit(1)
 
-from ui import ask_yes_no, prompt, section, typed_path
+from ui import ask_yes_no, files_in, prompt, section, typed_path
 
 MADE_HERE = re.compile(r"_(dark|searchable)( \(\d+\))?$")  # don't convert our own results again
 
@@ -38,7 +38,7 @@ def open_pdf(path: str, ask_password: bool = True) -> pymupdf.Document | None:
     elif not doc.needs_pass:
         return doc
     elif not ask_password:
-        print("  Locked with a password. Convert it on its own to type the password.")
+        print("  Locked with a password. Choose this PDF alone in the menu to type it.")
     else:
         while password := prompt("This PDF is locked. Its password (Enter = cancel)"):
             if doc.authenticate(password):
@@ -48,30 +48,45 @@ def open_pdf(path: str, ask_password: bool = True) -> pymupdf.Document | None:
     return None
 
 
-def pdfs_in(folder: str) -> list[str]:
-    names = sorted(n for n in os.listdir(folder) if n.lower().endswith(".pdf") and not n.startswith("."))
-    return [os.path.join(folder, n) for n in names if not MADE_HERE.search(os.path.splitext(n)[0])]
+def pdfs_in(folder: str) -> tuple[list[str], list[str]]:
+    """The PDFs of a folder, and those in its subfolders."""
+    paths = [f for f in files_in(folder) if f.lower().endswith(".pdf") and not MADE_HERE.search(os.path.splitext(f)[0])]
+    here = [path for path in paths if os.path.dirname(path) == folder]
+    return here, paths[len(here):]
 
 
-def choose() -> tuple[list[str], pymupdf.Document | None]:
-    """The chosen PDFs, and the first one that opens. A file given after the command is used right away."""
+def choose_pdfs(folder: str) -> list[str]:
+    """Those in the subfolders only if the user wants them."""
+    here, below = pdfs_in(folder)
+    if not here and not below:
+        print("  There are no PDFs to convert in that folder.")
+        return []
+    print(f"  {len(here)} PDF{'s' * (len(here) != 1)} in this folder" + (f", {len(below)} in its subfolders." if below else "."))
+    if below and ask_yes_no(f"Convert {'that one' if len(below) == 1 else 'those'}{' too' if here else ''}?", "y"):
+        return here + below
+    return here
+
+
+def choose() -> tuple[str, list[str], pymupdf.Document | None]:
+    """
+    What was chosen (a PDF or a folder), its PDFs, and the first one that opens.
+    A file given after the command is used right away.
+    """
     given = sys.argv[1:2]
     while True:
         path = typed_path(given.pop() if given else prompt("PDF file, or a folder of PDFs (Enter = cancel)"))
         if not path:
-            return [], None
+            return "", [], None
         if os.path.isfile(path):
             if doc := open_pdf(path):
-                return [path], doc
+                return path, [path], doc
         elif not os.path.isdir(path):
             print(f"  File not found: {path}")
-        elif not (paths := pdfs_in(path)):
-            print("  There are no PDFs in that folder.")
         else:
-            print(f"  {len(paths)} PDF{'s' * (len(paths) > 1)} in this folder.")
-            for path in paths:
-                if doc := open_pdf(path, ask_password=False):
-                    return paths, doc
+            paths = choose_pdfs(path)
+            for pdf in paths:
+                if doc := open_pdf(pdf, ask_password=False):
+                    return path, paths, doc
 
 
 def choose_output(input_path: str, ending: str) -> str:
@@ -108,10 +123,14 @@ def writable(folder: str) -> bool:
     return False
 
 
-def choose_output_folder(paths: list[str]) -> str:
+def choose_output_folder(source: str, paths: list[str]) -> str:
+    """Where to save the PDFs of the folder `source`. Those of its subfolders get the same subfolders there."""
     while True:
-        folder = typed_path(prompt("Save them to (Enter = same folder)", os.path.dirname(paths[0])))
-        if writable(folder):
+        if all(os.path.dirname(path) == source for path in paths):
+            folder = prompt("Save them to (Enter = same folder)", source)
+        else:
+            folder = prompt("Save them to (Enter = next to each PDF)") or source
+        if writable(folder := typed_path(folder)):
             return folder
 
 
@@ -128,10 +147,13 @@ def move(path: str, to: str) -> None:
 
 def convert_one(doc: pymupdf.Document, out: str, convert: Convert) -> str:
     """The result only appears once it is complete. Returns "made", "skipped" or "failed"."""
-    folder = os.path.dirname(out) or "."
+    folder = there = os.path.dirname(os.path.abspath(out))
+    while not os.path.isdir(there):
+        there = os.path.dirname(there)
     try:
-        with tempfile.TemporaryDirectory(prefix=".unfinished-", dir=folder) as unfinished:
+        with tempfile.TemporaryDirectory(prefix=".unfinished-", dir=there) as unfinished:
             about = convert(doc, os.path.join(unfinished, os.path.basename(out)))
+            os.makedirs(folder, exist_ok=True)  # not before: maybe there is nothing to save
             for name in sorted(os.listdir(unfinished), key=lambda name: name == os.path.basename(out)):  # the result last
                 move(os.path.join(unfinished, name), os.path.join(folder, name))
     except NothingToDo as e:
@@ -144,13 +166,15 @@ def convert_one(doc: pymupdf.Document, out: str, convert: Convert) -> str:
     return "made"
 
 
-def convert_folder(paths: list[str], folder: str, ending: str, convert: Convert) -> None:
+def convert_folder(source: str, paths: list[str], folder: str, ending: str, convert: Convert,
+                   replace: bool = False) -> dict[str, list[str]]:
+    """Convert the PDFs of the folder `source` into `folder`, with the same subfolders."""
     results: dict[str, list[str]] = {"made": [], "there": [], "skipped": [], "failed": []}
     try:
         for number, path in enumerate(paths, 1):
-            name = os.path.basename(path)
+            name = os.path.relpath(path, source)
             out = os.path.join(folder, os.path.splitext(name)[0] + ending)
-            if os.path.exists(out):
+            if os.path.exists(out) and not replace:
                 results["there"].append(name)
                 continue
             print(f"\n  [{number}/{len(paths)}] {name}")
@@ -167,6 +191,7 @@ def convert_folder(paths: list[str], folder: str, ending: str, convert: Convert)
           + (f", nothing to do: {skipped}" if skipped else ""))
     if results["failed"]:
         print(f"  Not converted: {', '.join(results['failed'])}")
+    return results
 
 
 def run(title: str, about: str, ending: str, setup: Callable[[pymupdf.Document, bool], Convert | None],
@@ -180,7 +205,7 @@ def run(title: str, about: str, ending: str, setup: Callable[[pymupdf.Document, 
     print(f"  {about}")
     print()
     try:
-        paths, first = choose()
+        source, paths, first = choose()
         if not first:
             print("  Cancelled.")
             return
@@ -188,14 +213,14 @@ def run(title: str, about: str, ending: str, setup: Callable[[pymupdf.Document, 
             many = len(paths) > 1
             if not many:
                 check(first)
-            out = choose_output_folder(paths) if many else choose_output(paths[0], ending)
+            out = choose_output_folder(source, paths) if many else choose_output(paths[0], ending)
             convert = setup(first, many)
             if not convert:
                 print("  Cancelled.")
             elif not many:
                 convert_one(first, out, convert)
         if convert and many:
-            convert_folder(paths, out, ending, convert)
+            convert_folder(source, paths, out, ending, convert)
     except NothingToDo as e:
         print(f"  {e}")
     except KeyboardInterrupt:

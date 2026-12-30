@@ -22,7 +22,7 @@ from arabic_subs import (ARABIC_LETTERS, Episode, Title, describe, fetch_subtitl
 from picker import pick_episodes, pick_season
 from players import VIDEO_EXTENSIONS, ensure_command
 from sources import Source, episode_in
-from ui import ask_yes_no, prompt, section, typed_path
+from ui import ask_yes_no, files_in, prompt, section, typed_path
 
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt")
 TEXT_CODECS = ("subrip", "ass", "ssa", "webvtt", "mov_text", "text")
@@ -336,8 +336,7 @@ def many_videos(videos: list[str]) -> None:
 
 def videos_in(folder: str) -> list[str]:
     """All the videos of a folder and the folders in it, such as Season 1."""
-    return sorted(os.path.join(parent, f) for parent, _, files in os.walk(folder) for f in files
-                  if f.lower().endswith(VIDEO_EXTENSIONS) and not f.startswith("."))
+    return sorted(f for f in files_in(folder) if f.lower().endswith(VIDEO_EXTENSIONS))
 
 
 def main() -> None:
