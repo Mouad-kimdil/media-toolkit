@@ -35,7 +35,7 @@ def ask_language(skip: bool = True, default: str = "") -> tuple[str, ...]:
     for key, (name, _) in LANGUAGES.items():
         print(f"  {key}) {name}")
     if skip:
-        print("  s) Skip these pages")
+        print("  s) Don't read them")
     choice = prompt_choice("Number", [*LANGUAGES, *(["s"] if skip else [])], default or settings.get("scan_language", "2"))
     if choice == "s":
         return ()

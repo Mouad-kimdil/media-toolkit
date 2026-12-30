@@ -3,6 +3,7 @@
 import os
 import re
 import sys
+import tempfile
 from collections.abc import Callable
 
 try:
@@ -15,7 +16,8 @@ from ui import ask_yes_no, prompt, section, typed_path
 
 MADE_HERE = re.compile(r"_(dark|searchable)( \(\d+\))?$")  # don't convert our own results again
 
-Convert = Callable[[pymupdf.Document, str], str]  # (document, file to write) -> something to say about the result
+# (document, file to write) -> something to say about the result. More files can go next to that file.
+Convert = Callable[[pymupdf.Document, str], str]
 
 
 class NothingToDo(Exception):
@@ -115,21 +117,29 @@ def choose_output_folder(paths: list[str]) -> str:
 
 # ─── Converting ──────────────────────────────────────────────────────────────
 
+def move(path: str, to: str) -> None:
+    """Files in a folder that is already there are only replaced if they have the same name."""
+    if os.path.isdir(path) and os.path.isdir(to):
+        for name in os.listdir(path):
+            move(os.path.join(path, name), os.path.join(to, name))
+    else:
+        os.replace(path, to)
+
+
 def convert_one(doc: pymupdf.Document, out: str, convert: Convert) -> str:
-    """The result only appears under its name once it is complete. Returns "made", "skipped" or "failed"."""
-    unfinished = os.path.join(os.path.dirname(out), f".unfinished-{os.getpid()}{os.path.splitext(out)[1]}")
+    """The result only appears once it is complete. Returns "made", "skipped" or "failed"."""
+    folder = os.path.dirname(out) or "."
     try:
-        about = convert(doc, unfinished)
-        os.replace(unfinished, out)
+        with tempfile.TemporaryDirectory(prefix=".unfinished-", dir=folder) as unfinished:
+            about = convert(doc, os.path.join(unfinished, os.path.basename(out)))
+            for name in sorted(os.listdir(unfinished), key=lambda name: name == os.path.basename(out)):  # the result last
+                move(os.path.join(unfinished, name), os.path.join(folder, name))
     except NothingToDo as e:
         print(f"  {e}")
         return "skipped"
     except Exception as e:  # a damaged page, a full disk
         print(f"\n  Error: {e}")
         return "failed"
-    finally:
-        if os.path.exists(unfinished):
-            os.remove(unfinished)
     print(f"  Saved: {out}  ({about})")
     return "made"
 

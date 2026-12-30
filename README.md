@@ -33,7 +33,7 @@ On first run, the script creates a virtual environment, installs dependencies, a
 | 2 | Watch anime | Same, with every aired episode; also uses ani-cli |
 | w | Watch a link | A video, or the playlist of a whole series, with Arabic subtitles |
 | 3 | Download videos | Paste one link, a playlist or a list of links → MP4/MP3 (yt-dlp) |
-| 4 | Convert PDF to text | Extract all text to a `.txt` file |
+| 4 | Convert PDF to text | Extract all text to a `.txt` file, with the pictures next to it |
 | 5 | Convert PDF to dark | Create a dark-mode version of a PDF |
 | 6 | Make scans searchable | Search and copy the text of a scanned PDF |
 | 7 | Convert PDF to EPUB | A book for your phone or e-reader, with text that fits the screen |
@@ -198,6 +198,12 @@ Options 4 to 7 accept a **PDF** or a **folder of PDFs** (type it, or drag it int
 2. Enter the **PDF path** and where to save the `.txt` file (or press Enter to use the same folder as the PDF). An existing file is never replaced without asking, and a locked PDF asks for its password.
 3. If the PDF is a **scanned book**, choose its language (Arabic, English or French). The pages are read on your computer with [Tesseract](https://github.com/tesseract-ocr/tesseract), about 1–2 seconds per page. Ctrl+C stops and keeps what was read.
 
+**Pictures** are saved in a folder next to the `.txt` file, and the text says where each one belongs: `[Picture: book_pictures/page 8.png]`. That includes drawn diagrams, and scanned pages you chose not to read. Small icons, page backgrounds, and boxes or tables around text are left out (their words are in the text).
+
+**Links** get their address right after the words: `take bash (https://www.gnu.org/…) as a reference`. A linked picture gets a line of its own: `[Link: https://…]`. An address that the page already prints is not repeated, and links that only jump to another page of the PDF are left out.
+
+**Code, maps and terminal output** keep the spaces at the start of their lines. This goes by the typewriter font they are printed in; normal text is not indented.
+
 Arabic text is saved in the right reading order, with normal letters that you can search for. Limits: text recognition makes some mistakes, and Arabic scans with several columns can come out with the columns mixed.
 
 ### 5) Convert PDF to dark mode
@@ -274,6 +280,9 @@ Choose **0) Check-up**, or type `toolkit --check`, when something doesn't work. 
 | **players.py**, **player_shim.py** | Find players and start them with the subtitles. |
 | **video_download.py** | Video/playlist download (yt-dlp). |
 | **pdf_to_text.py** | PDF → text. |
+| **figures.py** | Finds the photos and drawings in a PDF, for the text and EPUB tools. |
+| **typewriter.py** | Puts back the spaces in code from a PDF. |
+| **link_addresses.py** | Finds the addresses behind the links of a PDF. |
 | **right_to_left.py** | Puts Arabic text from a PDF in reading order. |
 | **scans.py** | Reads scanned pages with Tesseract. |
 | **searchable_pdf.py**, **text_layer.py**, **invisible.ttf** | Scanned PDF → searchable PDF. The empty font comes from Tesseract (Apache 2.0). |

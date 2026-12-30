@@ -29,6 +29,7 @@ import arabic_subs
 import check_setup
 import check_up
 import downloads
+import figures
 import fitting
 import following
 import history
@@ -56,6 +57,7 @@ import sources
 import subtitle_look
 import sync
 import translate
+import typewriter
 import ui
 import video_download
 import video_subtitles
@@ -1187,7 +1189,7 @@ class PdfToText(Quiet):
     def test_nothing_is_saved_without_text(self):
         self.patch(pdf_to_text.scans, "ask_language_for", lambda count, total: ())
         self.assertIn("nothing was saved", self.run_with(self.pdf(text=""), ""))
-        self.assertFalse(os.path.exists(os.path.join(self.dir, "book.txt")))
+        self.assertEqual(os.listdir(self.dir), ["book.pdf"])
 
     def test_folder(self):
         self.patch(pdf_to_text.scans, "ask_language", lambda: ())
@@ -1203,6 +1205,52 @@ class PdfToText(Quiet):
         self.assertIn("Not converted: broken.pdf, locked.pdf", said)
         self.assertEqual(self.saved("a.txt"), "my notes")
         self.assertIn("Hello world", self.saved("b.txt"))
+
+    def picture_book(self, pages=1, above="The text above it.", below="The text below it."):
+        """Each page has text, a picture and more text. All pages have the same background."""
+        path = os.path.join(self.dir, "book.pdf")
+        with pymupdf.open() as doc:
+            for number in range(pages):
+                page = doc.new_page()
+                page.insert_image(page.rect, pixmap=pymupdf.Pixmap(pymupdf.csGRAY, 30, 40, b"\xf0" * 1200, False))
+                page.insert_text((50, 100), above)
+                shade = bytes([number * 20 + 10])
+                page.insert_image((50, 150, 350, 350), pixmap=pymupdf.Pixmap(pymupdf.csGRAY, 60, 40, shade * 2400, False))
+                page.insert_text((50, 400), below)
+            doc.save(path)
+        return path
+
+    def test_pictures_are_saved_and_marked_in_the_text(self):
+        said = self.run_with(self.picture_book(4), "")
+        self.assertIn("4 pictures saved, on pages 1, 2, 3, 4", said)
+        self.assertIn("The text above it.\n[Picture: book_pictures/page 2.png]\nThe text below it.", self.saved())
+        self.assertEqual(sorted(os.listdir(os.path.join(self.dir, "book_pictures"))), [f"page {n}.png" for n in range(1, 5)])
+        self.assertEqual(sorted(os.listdir(self.dir)), ["book.pdf", "book.txt", "book_pictures"])
+
+    def test_a_replaced_text_keeps_other_files_in_its_folder(self):
+        folder = os.path.join(self.dir, "book_pictures")
+        os.mkdir(folder)
+        for name in ("mine.png", "page 1.png"):
+            with open(os.path.join(folder, name), "w") as f:
+                f.write("old")
+        self.run_with(self.picture_book(), "")
+        with open(os.path.join(folder, "mine.png")) as f:
+            self.assertEqual(f.read(), "old")
+        self.assertGreater(os.path.getsize(os.path.join(folder, "page 1.png")), 3)
+
+    def test_pages_that_are_not_read_are_saved_as_pictures(self):
+        path = self.pdf(text="")
+        with pymupdf.open(path) as doc:
+            doc.new_page().insert_text((50, 50), "This page has enough words to be a normal page.")
+            doc.saveIncr()
+        self.patch(pdf_to_text.scans, "ask_language_for", lambda count, total: ())
+        self.assertIn("1 picture saved, on page 1)", self.run_with(path, ""))
+        self.assertTrue(self.saved().startswith("[Picture: book_pictures/page 1.png]\n\nThis page"), self.saved())
+        self.patch(pdf_to_text.scans, "ask_language_for", lambda count, total: ("eng",))
+        self.patch(pdf_to_text.scans, "prepare", lambda languages: True)
+        self.patch(pdf_to_text.scans, "_tesseract", lambda png, languages: "Words from the picture\n")
+        self.run_with(path, "read")
+        self.assertTrue(self.saved("read.txt").startswith("Words from the picture\n\nThis page"))
 
     def test_a_failure_leaves_no_file_behind(self):
         self.patch(pdf_to_text, "read_document", mock.Mock(side_effect=RuntimeError("damaged page")))
@@ -1220,6 +1268,159 @@ class PdfToText(Quiet):
         self.assertEqual(join("a real-time car, real-\ntime too"), "a real-time car, real-time\ntoo")
         self.assertEqual(join("state-of-\nthe-art work"), "state-of-the-art\nwork")
         self.assertEqual(join("pages 12-\n15 and Jean-\nPaul"), "pages 12-\n15 and Jean-\nPaul")
+
+    def test_cut_words_keep_a_hyphen_of_their_own(self):
+        join = pdf_to_text.join_split_words
+        self.assertEqual(join("A specific platform, platform-\nspecific code"), "A specific platform, platform-specific\ncode")
+        self.assertEqual(join("On the back ground, the back-\nground and background"), "On the back ground, the background\nand background")
+        self.assertEqual(join("in accessible words, in-\naccessible"), "in accessible words, inaccessible\n")
+        self.assertEqual(join("how can it ever work, how-\never"), "how can it ever work, however\n")
+        for text, result in (("non-\nallocated", "non-allocated"), ("Self-\ncontained", "Self-contained"), ("non-\nsense", "nonsense"),
+                             ("self-\nishness", "selfishness"), ("full-\nness", "fullness"), ("platform-\nspecific", "platformspecific")):
+            self.assertEqual(join(text), result + "\n")
+
+
+class LinkAddresses(Quiet):
+    def read(self, *pages, rotation=0):
+        """Each page: its HTML, or a list of (place, address) for links on an empty page with a picture."""
+        with pymupdf.open() as doc:
+            for content in pages:
+                page = doc.new_page()
+                if isinstance(content, str):
+                    page.insert_htmlbox((50, 50, 250, 400), content)
+                else:
+                    page.insert_text((50, 40), "A page with a picture")
+                    page.insert_image((50, 100, 250, 300), pixmap=pymupdf.Pixmap(pymupdf.csGRAY, 60, 80, bytes(range(240)) * 20, False))
+                    for place, address in content:
+                        page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(place), "uri": address})
+                page.set_rotation(rotation)
+            saved = doc.tobytes()
+        with pymupdf.open("pdf", saved) as doc:
+            return pdf_to_text.read_document(doc, ())[0]
+
+    def test_address_comes_after_the_words(self):
+        page = '<p>Take <a href="https://gnu.org/bash">bash</a> as a reference (or <a href="https://a.com/x">this.)</a></p>'
+        text = "Take bash (https://gnu.org/bash) as a reference (or this (https://a.com/x).)"
+        for rotation in (0, 90, 180, 270):
+            self.assertEqual(" ".join(self.read(page, rotation=rotation).split()), text, rotation)
+
+    def test_link_over_two_lines_gets_one_address(self):
+        text = self.read('<p>Read <a href="https://a.com/x">a long title that needs more than one line</a> today.</p>')
+        self.assertEqual(" ".join(text.split()), "Read a long title that needs more than one line (https://a.com/x) today.")
+
+    def test_printed_address_is_not_repeated(self):
+        self.assertEqual(self.read('<p><a href="https://www.example.org/">example.org</a></p>'), "example.org")
+        self.assertEqual(self.read('<p><a href="https://a.com/b">Here</a>: http://a.com/b.</p>'), "Here: http://a.com/b.")
+        self.assertEqual(self.read('<p><a href="https://a.com">Home</a>: https://a.com/b</p>'), "Home (https://a.com): https://a.com/b")
+        self.assertEqual(self.read('<p><a href="https://a.com">Home</a>: my@a.com</p>'), "Home (https://a.com): my@a.com")
+
+    def test_mail_addresses_and_useless_links(self):
+        self.assertEqual(self.read('<p><a href="mailto:me@a.com?subject=Hi">Write</a> or <a href="javascript:x()">print</a></p>'),
+                         "Write (me@a.com) or print")
+
+    def test_header_gets_its_address_once(self):
+        page = '<p><a href="https://shop.com">My shop</a></p>'
+        self.assertEqual(self.read(page, page, page), "My shop (https://shop.com)\n\nMy shop\n\nMy shop")
+
+    def test_link_of_a_picture(self):
+        text = self.read([((50, 100, 250, 300), "https://a.com/photo")])
+        self.assertEqual(text, "A page with a picture\n\x000\x00\n[Link: https://a.com/photo]")
+
+    def test_arabic(self):
+        page = """<p dir="rtl">اقرأ <a href="https://a.com/1">هنا</a> ثم <a href="https://a.com/2">هنا</a> من فضلك</p>"""
+        self.assertIn("هنا (https://a.com/1) ثم هنا (https://a.com/2) من", " ".join(self.read(page).split()))
+
+    def test_scanned_page(self):
+        with pymupdf.open() as doc:
+            page = doc.new_page()
+            page.insert_image(page.rect, pixmap=pymupdf.Pixmap(pymupdf.csGRAY, 60, 80, b"\xf0" * 4800, False))
+            for y, address in ((100, "https://a.com/hidden"), (200, "https://a.com/printed")):
+                page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(50, y, 150, y + 20), "uri": address})
+            saved = doc.tobytes()
+        self.patch(pdf_to_text.scans, "prepare", return_value=True)
+        self.patch(pdf_to_text.scans, "read_pages", return_value={0: "Words, and a.com/printed"})
+        with pymupdf.open("pdf", saved) as doc:
+            self.assertEqual(pdf_to_text.read_document(doc, ("eng",))[0], "Words, and a.com/printed\n[Link: https://a.com/hidden]")
+
+
+class Typewriter(Quiet):
+    """Letters of Courier in size 10 are 6 points wide."""
+
+    def read(self, *lines, font="cour"):
+        with pymupdf.open() as doc:
+            page = doc.new_page()
+            for x, y, text in lines:
+                page.insert_text((x, y), text, fontname=font, fontsize=10)
+            return "".join(text for _, text in typewriter.read_blocks(page))
+
+    def test_spaces_come_back(self):
+        code = (50, 100, "int main()"), (50, 112, "{"), (74, 124, "return 0;"), (50, 136, "}")
+        self.assertEqual(self.read(*code), "int main()\n{\n    return 0;\n}\n")
+        cub3d = (98, 100, "1111"), (98, 112, "1001"), (50, 124, "111111111001"), (50, 136, "111111111111")
+        self.assertEqual(self.read(*cub3d), " " * 8 + "1111\n" + " " * 8 + "1001\n111111111001\n111111111111\n")
+
+    def test_stored_spaces_are_not_doubled(self):
+        self.assertEqual(self.read((50, 100, "{"), (50, 112, "    return 0;"), (74, 124, "}")), "{\n    return 0;\n    }\n")
+
+    def test_a_wide_space_does_not_cut_a_row(self):
+        self.assertEqual(self.read((50, 100, "int a;"), (134, 100, "// one"), (50, 112, "int b;")), "int a;        // one\nint b;\n")
+
+    def test_normal_text_is_not_indented(self):
+        self.assertEqual(self.read((90, 100, "A title"), (50, 124, "Some text"), font="helv"), "A title\nSome text\n")
+
+    def test_only_lines_that_belong_together_are_compared(self):
+        with pymupdf.open() as doc:
+            page = doc.new_page()
+            for x, y, text, font, size in ((50, 100, "Files:", "helv", 10), (110, 100, "main.cpp,", "cour", 10), (50, 112, "a.cpp", "cour", 10),
+                                           (90, 140, "A note in", "cour", 12), (90, 154, "a box", "cour", 12)):
+                page.insert_text((x, y), text, fontname=font, fontsize=size)
+            text = "".join(text for _, text in typewriter.read_blocks(page))
+        self.assertEqual(text, "Files:\nmain.cpp,\na.cpp\nA note in\na box\n")
+
+    def test_font_names(self):
+        for name, typed in (("LMMono8,monospace", True), ("LiberationMono", True), ("*Courier New", True), ("SourceCodePro", True),
+                            ("ArialUnicodeMS", False), ("MonotypeCorsiva", False), ("LMRoman12,serif", False)):
+            self.assertEqual(bool(typewriter.FONT.search(name)), typed, name)
+
+
+class Figures(Quiet):
+    def found(self, draw, caption=""):
+        with pymupdf.open() as doc:
+            page = doc.new_page()
+            page.insert_text((60, 320), caption or "Some text below it")
+            draw(page)
+            return len(figures.find_figures(page, frames=False))
+
+    def test_only_real_drawings_count(self):
+        def table(page):
+            for y in range(100, 301, 40):
+                page.draw_line((50, y), (350, y))
+                page.insert_text((60, y + 20), "a cell")
+            for x in (50, 200, 350):
+                page.draw_line((x, 100), (x, 300))
+
+        def note(page):
+            page.draw_rect((50, 100, 350, 160), fill=(1, 1, 0))
+            page.insert_text((120, 130), "Take care")
+            for size in (5, 10, 15):
+                page.draw_circle((80, 130), size)
+
+        def boxes_with_arrows(page):
+            for y in (100, 180, 260):
+                page.draw_rect((50, y, 350, y + 40))
+                page.insert_text((60, y + 20), "a box")
+                if y < 260:
+                    page.draw_line((102, y + 40), (102, y + 80))
+                    page.draw_line((98, y + 74), (102, y + 80))
+
+        def bars(page):
+            page.draw_rect((50, 100, 350, 300))
+            for x, height in ((80, 50), (160, 90), (240, 150)):
+                page.draw_rect((x, 300 - height, x + 40, 300), fill=(0, 0, 1))
+                page.insert_text((x, 295), "bar", color=(1, 1, 1))
+
+        self.assertEqual([self.found(draw) for draw in (table, note, boxes_with_arrows, bars)], [0, 0, 1, 1])
+        self.assertEqual(self.found(table, "Figure 3: what a table looks like"), 1)
 
 
 class Searchable(Quiet):

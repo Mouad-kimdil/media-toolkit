@@ -18,6 +18,7 @@ import pdf_files
 import right_to_left
 import scans
 from epub import STYLES, Book, Chapter, Part
+from figures import find_figures, has_sentences, lines_inside
 from pdf_files import NothingToDo, megabytes, pymupdf
 from pdf_to_text import CONTROL, find_scans, join_split_words
 from right_to_left import HAS_RTL
@@ -26,7 +27,6 @@ PAGE_NUMBER = re.compile(r"\W*(?:page\s*)?(?:\d{1,4}|[ivxlc]{1,7}|[٠-٩]{1,4})\
 STARTS_ITEM = re.compile(r"(?:[•●▪■◦‣∙*–—-]|\(?\d{1,3}[.)]|\(?[a-z][.)])\s")
 ENDS = tuple(".!?:;…。؟؛»”\"")
 LEADERS = re.compile(r"(?:\. ?){5,}\s*\w*$")  # Introduction . . . . . . 12
-CAPTION = re.compile(r"\W*(?:figure|fig\.?|diagram|الشكل|شكل)\s*[\d٠-٩]", re.I)
 OURS = re.compile("[\ue000-\ue0ff]")  # used here as marks, but some fonts store symbols there
 BREAK = "\n\ue0ff\n"
 MAX_PAGES = 25  # in one file, when no chapters are known
@@ -114,44 +114,6 @@ def text_blocks(page: pymupdf.Page) -> list[list[Line]]:
     return result
 
 
-def find_figures(page: pymupdf.Page, lines: list[Line]) -> list[tuple[pymupdf.Rect, bool]]:
-    """Places of the photos and drawings, and whether each is a drawing."""
-    whole, found = page.rect, []
-    letters = sum(len(line.plain) for line in lines)
-    captions = [line.place for line in lines if CAPTION.match(line.plain)]
-    for info in page.get_image_info():
-        place = pymupdf.Rect(info["bbox"]) & whole
-        if place.is_empty or place.width < 30 or place.height < 30 or place.get_area() < whole.get_area() / 100:
-            continue
-        if place.get_area() < 0.8 * whole.get_area() or letters < 50:  # otherwise it is the background
-            found.append((place, False))
-    drawings = page.get_drawings() if len(page.get_bboxlog()) < 20000 else []
-    if len(drawings) > 3:
-        clusters = [place & whole for place in page.cluster_drawings(drawings=drawings)]
-        for place in clusters:
-            paths = sum(place.contains(d["rect"]) for d in drawings)
-            if place.get_area() > 0.8 * whole.get_area():
-                continue
-            caption = next((c for c in captions if -5 < c.y0 - place.y1 < 40 and c.x0 < place.x1 and c.x1 > place.x0), None)
-            if caption and place.width > 15 and place.height > 10:
-                for other in sorted(clusters, key=lambda c: -c.y1):  # boxes stacked above each other
-                    if other.x0 < place.x1 and other.x1 > place.x0 and other.height > 5 and 0 <= place.y0 - other.y1 < 20:
-                        place = place | other
-                for line in lines:  # its labels
-                    if place.y0 - 5 < line.place.y0 and line.place.y1 < caption.y0 + 5 and len(line.plain) < 25:
-                        place = place | line.place
-                found.append((place, True))
-            elif place.width > 60 and place.height > 30 and paths > 3:
-                found.append((place, True))
-    merged: list[tuple[pymupdf.Rect, bool]] = []
-    for place, drawn in found:
-        for other in [m for m in merged if m[0].intersects(place)]:
-            merged.remove(other)
-            place, drawn = place | other[0], drawn and other[1]
-        merged.append((place, drawn))
-    return merged
-
-
 def read_page(page: pymupdf.Page) -> Page:
     result = Page(page.number, page.rect, text_blocks(page))
     # Giant letters that stick out of the page are decoration.
@@ -159,10 +121,8 @@ def read_page(page: pymupdf.Page) -> Page:
                       or line.size < 60] for block in result.blocks]
     lines = [line for block in result.blocks for line in block]
     for place, drawn in find_figures(page, lines):
-        inside = [line for line in lines if place.contains((line.place.tl + line.place.br) / 2)]
-        if sum(len(line.plain) > 30 for line in inside) > 2:  # sentences in a frame or on a photo, so not just labels
-            if drawn or place.get_area() > 0.4 * page.rect.get_area():
-                continue
+        inside = lines_inside(place, lines)
+        if has_sentences(inside):  # printed on a photo, so not just labels
             inside = []
         for line in inside:  # labels that stick out a little
             place = place | line.place
