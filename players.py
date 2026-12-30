@@ -90,10 +90,13 @@ def picture_options(player: str) -> list[str]:
     """
     Keep mpv from showing a plain blue picture on Intel Macs. Their graphics can't run its best
     enlarging filters (often chosen in mpv.conf) or its way of measuring HDR brightness.
+    Its normal filter (lanczos) needs 13 to 18 ms for a picture on a Retina screen that wants one every
+    16.7 ms, so videos stutter. This one looks the same and needs 5 ms.
     Their VP9 decoder freezes with YouTube's videos, so only the reliable ones are used.
     """
     if player == "mpv" and intel_mac():
-        return ["--scale=lanczos", "--cscale=lanczos", "--dscale=mitchell", "--hdr-compute-peak=no", "--hwdec-codecs=h264,hevc"]
+        return ["--scale=catmull_rom", "--cscale=bilinear", "--dscale=mitchell", "--sigmoid-upscaling=no",
+                "--correct-downscaling=no", "--linear-downscaling=no", "--hdr-compute-peak=no", "--hwdec-codecs=h264,hevc"]
     return []
 
 

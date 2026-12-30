@@ -80,6 +80,7 @@ class Quiet(unittest.TestCase):
         arabic_subs._state.clear()  # and never touch the real cache
         self.patch(arabic_subs, "CACHE_DIR", os.path.join(self.dir, "cache"))
         self.patch(following, "FILE", os.path.join(self.dir, "following.json"))
+        self.patch(settings, "FILE", os.path.join(self.dir, "settings", "settings.json"))
         self.patch(sys, "argv", ["tool"])
 
     def patch(self, target, name, *args, **kwargs):
@@ -585,6 +586,39 @@ class Sources(Quiet):
         mac.return_value = False
         self.assertIs(parts._picture({"formats": [old, new]}, new), new)
 
+    def test_the_chosen_quality_is_played(self):
+        def picture(width, height, codec="avc1"):
+            return {"width": width, "height": height, "vcodec": codec, "acodec": "none"}
+
+        def played(*formats):
+            return max(parts._picture({"formats": list(formats)}, formats[-1])[side] for side in ("width", "height"))
+
+        for mac in (True, False):
+            self.patch(players, "intel_mac", return_value=mac)
+            normal = [picture(w, h) for w, h in ((640, 360), (854, 480), (1280, 720), (1920, 1080))]
+            wide = [picture(w, h) for w, h in ((854, 358), (1280, 536), (1920, 804))]
+            phone = [picture(h, w) for w, h in ((854, 480), (1280, 720), (1920, 1080))]
+            for height, width in ((1080, 1920), (720, 1280), (480, 854)):
+                parts.choose_quality(height)
+                self.assertEqual([played(*formats) for formats in (normal, wide, phone)], [width] * 3)
+                self.assertIn(f"bestvideo[height<=?{height}]", parts.format_for_mpv())
+            self.assertEqual(played(picture(1920, 1080)), 1920)  # there is nothing smaller
+
+    def test_quality_is_chosen_in_the_list_of_sources(self):
+        self.patch(players, "intel_mac", return_value=True)
+        self.patch(watch, "get_country", lambda: "MA")
+        self.patch(watch, "find_sources", lambda *args: [sources.Source("YouTube", "play", "page")])
+        self.patch(builtins, "input", mock.Mock(side_effect=["v", "2", "v", "", "1"]))  # the second time Enter keeps it
+        self.assertEqual(watch.pick_source(Title("Show", "movie"), None, [], download=False).url, "page")
+        self.assertEqual(re.findall(r"v\) Picture quality: (\d+)p", self.out.getvalue()), ["1080", "720", "720"])
+        self.assertEqual(parts.quality(), 720)
+        settings.put("watch_quality", "something else")
+        self.assertEqual(parts.quality(), 1080)
+        self.out.truncate(0)
+        self.patch(builtins, "input", mock.Mock(side_effect=["v", "1"]))
+        watch.pick_source(Title("Show", "movie"), None, [], download=True)
+        self.assertNotIn("Picture quality", self.out.getvalue())  # downloads ask for it themselves
+
     def test_sound_of_a_part(self):
         def track(name, language, giver, quality=3, codec="mp4a.40", note=""):
             return {"format_id": name, "url": f"u?c={giver}&x", "language_preference": language, "quality": quality,
@@ -684,7 +718,7 @@ class Shim(Quiet):
             with self.subTest(f"{system} {machine} {player}"):
                 self.patch(players.sys, "platform", system)
                 self.patch(players.platform, "machine", lambda: machine)
-                self.assertEqual("--scale=lanczos" in players.picture_options(player), avoided)
+                self.assertEqual("--scale=catmull_rom" in players.picture_options(player), avoided)
                 self.assertEqual("--hwdec-codecs=h264,hevc" in players.picture_options(player), avoided)
 
     def test_vlc_gets_subtitles_and_sound_in_one_option(self):

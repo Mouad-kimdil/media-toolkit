@@ -11,10 +11,35 @@ import time
 import urllib.request
 
 import players
+import settings
 import video_download
 from arabic_subs import Captions, explain_refusal, joined_subtitle, parallel
 
-TALLEST = 1440  # a larger picture only makes a laptop stutter
+
+def qualities() -> list[int]:
+    """What can be chosen for watching, best first. A larger picture only makes a laptop stutter."""
+    return [1080, 720, 480] if players.intel_mac() else [1440, 1080, 720, 480]
+
+
+def quality() -> int:
+    """The largest picture to play, such as 720 for 720p."""
+    saved = settings.get("watch_quality")
+    return next((q for q in qualities() if str(q) == saved), qualities()[0])
+
+
+def choose_quality(height: int) -> None:
+    settings.put("watch_quality", str(height))
+
+
+def format_for_mpv() -> str:
+    """For the pages that mpv opens itself. A video without a known size is played too."""
+    return f"bestvideo[height<=?{quality()}]+bestaudio/best[height<=?{quality()}]/best"
+
+
+def _size(stream: dict) -> float:
+    """1080 for every video that sites call 1080p: also a very wide one (1920x804) or one made on a phone (1080x1920)."""
+    height, width = stream.get("height") or 0, stream.get("width") or 0
+    return max(min(height, width), max(height, width) * 9 / 16) if width else height
 
 
 def _works(url: str) -> bool:
@@ -53,14 +78,15 @@ def _giver(stream: dict) -> str:
 
 def _picture(info: dict, best: dict) -> dict:
     """
-    The best one that is a plain file and not too large. yt-dlp lists the best last.
+    The best one that is a plain file and not larger than the chosen quality. yt-dlp lists the best last.
     Intel Macs get H.264: newer kinds keep their processor so busy that the video stutters.
     """
-    fits = lambda f: f.get("protocol", "https") == "https" and 0 <= (f.get("height") or 0) <= TALLEST
+    limit = quality()
+    fits = lambda f: f.get("protocol", "https") == "https" and _size(f) <= limit * 1.02
     others = [f for f in info.get("formats") or [] if f.get("acodec") == "none" and f.get("height") and fits(f)]
     chosen = best if fits(best) or not others else others[-1]
     easy = [f for f in others if (f.get("vcodec") or "").startswith("avc1")] if players.intel_mac() else []
-    return easy[-1] if easy and easy[-1]["height"] >= min(1080, chosen.get("height") or 0) else chosen
+    return easy[-1] if easy and _size(easy[-1]) >= min(1080, _size(chosen)) else chosen
 
 
 def _sound(info: dict, picture: dict, other: dict) -> dict:

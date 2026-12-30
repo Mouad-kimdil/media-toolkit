@@ -148,6 +148,10 @@ If you already have a link, choose **w) Watch a link** in the main menu, or **l)
 
 The best thing to paste is the **playlist of a whole series**: the toolkit finds the episode in it, and remembers it, so from then on every episode shows up as “Your list”. You paste it once per season. The lists are kept in `~/.config/media-toolkit/links.json`.
 
+### Picture quality
+
+Below the sources, **v) Picture quality** lets you choose 1080p, 720p or 480p. It is remembered until you change it, and counts for everything that plays in mpv from a website. A smaller picture needs much less internet (720p about half of 1080p), and is a little lighter for the computer. ani-cli asks for the quality itself, and websites in the browser have their own setting.
+
 ### Arabic subtitles
 
 They load by themselves, using the first of these that exists:

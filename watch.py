@@ -42,13 +42,29 @@ def pick_source(title: Title, episode: Episode | None, tools: list[Source], down
             print(f"  {i}) {s.label}")
         print()
         print("  l) I have my own link" + (" (this episode, or the list of the whole series)" if episode else ""))
-        choice = prompt_choice("Number (q = back)", [*map(str, range(1, len(sources) + 1)), "l", "q"], default)
+        if not download:
+            print(f"  v) Picture quality: {parts.quality()}p")
+        choice = prompt_choice("Number (q = back)", [*map(str, range(1, len(sources) + 1)), "l", *("v" * (not download)), "q"], default)
         if choice == "q":
             return None
+        if choice == "v":
+            pick_quality()
+            continue
         if choice != "l":
             return sources[int(choice) - 1]
         if own := my_links.ask(title, episode):
             return own
+
+
+def pick_quality() -> None:
+    """The picture quality for watching. It is remembered."""
+    section("Picture quality")
+    options = parts.qualities()
+    for i, height in enumerate(options, 1):
+        print(f"  {i}) {height}p" + (" (best)" if i == 1 else ""))
+    print("\n  A smaller one needs much less internet (720p about half), and a little less of your computer.")
+    now = options.index(parts.quality()) + 1
+    parts.choose_quality(options[int(prompt_choice("Number", [str(i) for i in range(1, len(options) + 1)], str(now))) - 1])
 
 
 def resolve(source: Source) -> tuple[str, dict]:
@@ -112,6 +128,7 @@ def play(source: Source, subtitle_id: str, start: float = 0, anime: tuple[int, i
     if name == "mpv":
         # YouTube needs a JavaScript runtime to offer every quality
         cmd += [f"--ytdl-raw-options-append=js-runtimes={r}" for r in list(video_download.js_runtimes())[:1]]
+        cmd.append(f"--ytdl-format={parts.format_for_mpv()}")
         if target.startswith("edl://"):  # that is no title for a window
             cmd.append(f"--force-media-title={source.label.removeprefix('YouTube — ')}")
         print("  Keys: j = next subtitle, z / Shift+z = shift its timing, f = full screen, q = quit.", flush=True)
